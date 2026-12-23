@@ -2,17 +2,17 @@
 
 Extensão Chrome Manifest V3 para narração, ditado e seleção visual com Gemini, agentes personalizados e HUD na página.
 
-FalaMermo v1.0.9 publica o HUD Glass, com barra compacta, transparências independentes, tamanho global persistente, apresentação local por aba e tarefas flutuantes dentro da página. A versão do manifesto é `1.0.9`; ZIP e checksum acompanham a [release v1.0.9](https://github.com/pinguelanarosca/FalaMermo/releases/tag/v1.0.9).
+FalaMermo v1.0.11 publica o HUD Glass, com barra compacta, transparências independentes, tamanho global persistente, apresentação local por aba e tarefas flutuantes dentro da página. A versão do manifesto é `1.0.11`; ZIP e checksum acompanham a [release v1.0.11](https://github.com/pinguelanarosca/FalaMermo/releases/tag/v1.0.11).
 
 ## Instalação no Chrome
 
-1. Baixe e extraia `FalaMermo-v1.0.9.zip` da [release v1.0.9](https://github.com/pinguelanarosca/FalaMermo/releases/tag/v1.0.9), ou clone [este repositório](https://github.com/pinguelanarosca/FalaMermo) na branch `main`.
+1. Baixe e extraia `FalaMermo-v1.0.11.zip` da [release v1.0.11](https://github.com/pinguelanarosca/FalaMermo/releases/tag/v1.0.11), ou clone [este repositório](https://github.com/pinguelanarosca/FalaMermo) na branch `main`.
 2. Mantenha o código em uma pasta permanente. `manifest.json` deve estar diretamente nessa pasta.
 3. Abra `chrome://extensions`, ative **Modo do desenvolvedor** e escolha **Carregar sem compactação**.
 4. Selecione a pasta extraída, abra as opções da extensão e configure sua chave Gemini.
 5. Atualize as páginas que já estavam abertas. Após atualizar/recarregar a extensão, atualize também essas páginas.
 
-Não há etapa de build obrigatória. Para atualizar uma instalação descompactada, feche trabalhos ativos, atualize o código na mesma pasta já carregada e clique **Recarregar** em `chrome://extensions`. Não remova a extensão nem limpe seu armazenamento; mantenha a pasta para preservar a instalação e as preferências. Atualize também as páginas abertas. Pacotes anteriores não contêm as mudanças da v1.0.9.
+Não há etapa de build obrigatória. Para atualizar uma instalação descompactada, feche trabalhos ativos, atualize o código na mesma pasta já carregada e clique **Recarregar** em `chrome://extensions`. Não remova a extensão nem limpe seu armazenamento; mantenha a pasta para preservar a instalação e as preferências. Atualize também as páginas abertas. Pacotes anteriores não contêm as mudanças da v1.0.11.
 
 ## Configuração e utilização
 
@@ -116,7 +116,7 @@ O seek exato por palavra ainda está indisponível. No ciclo de correção anter
 
 Não há ganho comparativo de latência comprovado para o scheduler nem teto real de TPM conhecido automaticamente. Os testes reais anteriores do scheduler usaram áudio sintético e não substituem homologação física da instalação atual.
 
-Consulte as [notas da v1.0.9](docs/RELEASE-v1.0.9.md), as [notas da v1.0.8](docs/RELEASE-v1.0.8.md), as [notas da v1.0.7](docs/RELEASE-v1.0.7.md), as [notas da v1.0.6](docs/RELEASE-v1.0.6.md), as [notas da v1.0.5](docs/RELEASE-v1.0.5.md), as [notas da v1.0.4](docs/RELEASE-v1.0.4.md), as [notas da v1.0.3](docs/RELEASE-v1.0.3.md), o [histórico v1.0.2](docs/RELEASE-v1.0.2.md), as [notas v1.0.1](docs/RELEASE-v1.0.1.md) e a [release v1.0.0](https://github.com/pinguelanarosca/FalaMermo/releases/tag/v1.0.0).
+Consulte as [notas da v1.0.11](docs/RELEASE-v1.0.11.md), as [notas da v1.0.8](docs/RELEASE-v1.0.8.md), as [notas da v1.0.7](docs/RELEASE-v1.0.7.md), as [notas da v1.0.6](docs/RELEASE-v1.0.6.md), as [notas da v1.0.5](docs/RELEASE-v1.0.5.md), as [notas da v1.0.4](docs/RELEASE-v1.0.4.md), as [notas da v1.0.3](docs/RELEASE-v1.0.3.md), o [histórico v1.0.2](docs/RELEASE-v1.0.2.md), as [notas v1.0.1](docs/RELEASE-v1.0.1.md) e a [release v1.0.0](https://github.com/pinguelanarosca/FalaMermo/releases/tag/v1.0.0).
 
 ## Validação do código
 

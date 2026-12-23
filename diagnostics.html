@@ -1,10 +1,55 @@
 <!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Central de Diagnóstico · FalaMermo</title><link rel="stylesheet" href="diagnostics.css"></head>
-<body><header><h1>Central de Diagnóstico</h1><p>FalaMermo · eventos sanitizados, sem áudio, transcrições ou credenciais.</p></header>
+<body><header><h1>Central de Diagnóstico</h1><p>FalaMermo · diagnóstico operacional e coleta local de desenvolvimento.</p></header>
 <main><section class="controls" aria-label="Coleta"><label>Nível de coleta <select id="mode"><option value="off">Desativado</option><option value="normal">Normal · agregado</option><option value="forensic">Forense · detalhado</option></select></label><label>Capacidade (eventos) <input id="capacity" type="number" min="256" max="20000" step="256" value="4000"></label><button id="configure">Aplicar coleta</button><button id="pause">Pausar visualização</button><button id="clear">Limpar visualização</button><button id="save">Salvar logs</button></section>
+<section aria-label="Coleta de desenvolvimento">
+<h2>Coleta de desenvolvimento</h2>
+<p id="deep-notice">Pode guardar áudio, transcrições e trechos do editor localmente. Ative somente para tarefas que você pode registrar.</p>
+<div class="controls">
+<label>Escopo <select id="deep-mode"><option value="next">Próxima tarefa STT</option><option value="active">Tarefa em andamento</option><option value="window">Janela por tipo</option></select></label>
+<label id="deep-task-label" hidden>Tarefa <select id="deep-task"></select></label>
+<label>Duração (min) <input id="deep-minutes" type="number" min="1" max="480" value="60"></label>
+<label id="deep-stt-label" hidden><input id="deep-stt" type="checkbox" checked> Incluir STT</label>
+<label id="deep-tts-label" hidden><input id="deep-tts" type="checkbox"> Autorizo conteúdo TTS</label>
+<label><input id="deep-raw-pcm" type="checkbox"> Incluir PCM de origem STT</label>
+<button id="deep-arm" type="button">Ativar</button><button id="deep-stop" type="button">Encerrar coleta</button>
+<button id="deep-delete" type="button">Excluir trilha local</button>
+</div>
+<details><summary>Limites da coleta de desenvolvimento</summary>
+<div class="controls">
+<label>Total (MiB) <input id="deep-totalMiB" type="number" min="1" max="16384" value="1024"></label>
+<label>Alerta (MiB) <input id="deep-warningMiB" type="number" min="1" max="16384" value="768"></label>
+<label>Por tarefa (MiB) <input id="deep-taskMiB" type="number" min="1" max="16384" value="768"></label>
+<label>Retenção (h) <input id="deep-ttlHours" type="number" min="1" max="720" value="72"></label>
+<label>RAM por origem (MiB) <input id="deep-originMiB" type="number" min="1" max="2" value="2"></label>
+<label>Eventos por origem <input id="deep-originEvents" type="number" min="128" max="1024" value="1024"></label>
+<label>RAM do escritor (MiB) <input id="deep-writerMiB" type="number" min="1" max="8" value="8"></label>
+<label>Eventos no escritor <input id="deep-writerEvents" type="number" min="384" max="4096" value="4096"></label>
+<button id="deep-limits" type="button">Aplicar limites</button>
+</div></details>
+<p id="deep-status" role="status" aria-live="polite"></p><p id="deep-feedback" role="status"></p>
+</section>
+<section aria-label="Consulta da trilha de desenvolvimento">
+<h2>Trilha de desenvolvimento</h2>
+<div class="controls">
+<button id="trace-list" type="button">Listar tarefas</button>
+<button id="trace-more-tasks" type="button" hidden>Mais tarefas</button>
+<label>Escopo <input id="trace-scope" list="trace-scopes" autocomplete="off"><datalist id="trace-scopes"></datalist></label>
+<label>Tarefa <select id="trace-task"></select></label>
+<label>Filtro <select id="trace-index"><option value="task">Tarefa inteira</option><option value="block">Bloco</option><option value="replica">Réplica</option><option value="session">Sessão</option><option value="revision">Revisão</option></select></label>
+<label id="trace-ref-label" hidden>Identificador <input id="trace-ref" list="trace-refs" autocomplete="off"><datalist id="trace-refs"></datalist></label>
+<button id="trace-query" type="button">Consultar</button>
+<button id="trace-next" type="button" disabled>Próximos eventos</button>
+<button id="trace-export" type="button">Exportar seleção local</button>
+<button id="trace-cancel" type="button" hidden>Cancelar exportação</button>
+<button id="trace-save-volume" type="button" hidden>Salvar volume ZIP</button>
+</div>
+<p id="trace-progress" role="status" aria-live="polite"></p>
+<details id="trace-results" hidden><summary>Eventos e cobertura</summary><pre id="trace-rows"></pre></details>
+</section>
 <section class="controls" aria-label="Filtros"><label>Componente <select id="component"><option value="">Todos</option><option value="stt">STT</option><option value="tts">TTS</option><option value="chrome">Chrome</option><option value="system">Sistema</option><option value="lens">Lens</option><option value="diagnostics">Diagnóstico</option></select></label><label>Severidade <select id="severity"><option value="">Todas</option><option value="debug">Debug</option><option value="info">Info</option><option value="warn">Aviso</option><option value="error">Erro</option></select></label><label class="task">Tarefa (ID exato) <input id="jobId" list="tasks" placeholder="Todas" autocomplete="off"><datalist id="tasks"></datalist></label></section>
 <p id="status" role="status" aria-live="polite">Conectando ao coletor…</p>
 <p class="hint">Atualização em lotes de 500 ms. Exibidos os últimos 500 eventos do filtro. Limpar e pausar afetam apenas esta visualização; Salvar exporta todo o buffer disponível. As filas incluem itens em processamento; métricas de vazão e espera são por intervalo. No modo Normal, contadores e IDs de pacote representam a última amostra de cada intervalo; use Forense para eventos individuais. A ordem é a de recebimento no coletor; o JSON preserva horário, relógio monotônico e sequência de cada origem.</p>
 <div class="timeline"><table><thead><tr><th>Horário / ordem</th><th>Origem</th><th>Categoria / evento</th><th>Duração</th><th>Tarefa / correlação</th><th>Detalhes</th></tr></thead><tbody id="events"></tbody></table></div>
-<p class="hint">Coleta limitada em memória, mesmo com esta aba fechada. Um checkpoint de até 256 eventos / 512 KiB é salvo a cada 5 s em storage.session, sem IndexedDB. Encerramentos abruptos podem perder eventos ainda não enviados ou salvos; eventos de contextos destruídos não são reconstruídos. Erros usam códigos e mensagens fixas: conteúdo de exceções do provedor é omitido por privacidade.</p>
-</main><script src="diagnostics-runtime.js"></script><script src="diagnostics.js"></script></body></html>
+<p class="hint">A coleta operacional continua em memória com esta aba fechada. Um checkpoint de até 256 eventos / 512 KiB é salvo a cada 5 s em storage.session, sem IndexedDB. Encerramentos abruptos podem perder eventos ainda não enviados ou salvos; eventos de contextos destruídos não são reconstruídos. Erros usam códigos e mensagens fixas: conteúdo de exceções do provedor é omitido por privacidade.</p>
+</main><script src="diagnostics-runtime.js"></script><script src="diagnostics.js"></script><script src="diagnostics-trace-controls.js"></script><script src="diagnostics-trace-export.js"></script><script src="diagnostics-trace-view.js"></script></body></html>

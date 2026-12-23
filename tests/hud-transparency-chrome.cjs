@@ -1,45 +1,95 @@
 'use strict';
-// Run with FALAMERMO_TRANSPARENCY=1 node tests/hud-glass-chrome.cjs.
-// Real MV3, existing Popup slider and computed styles; screenshots require visual review.
+// Test both existing Popup sliders against real MV3 storage and live computed
+// styles in the HUD shadow root. The runner can be headed for visual review.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
-module.exports=async({call,evaluate,attach,page,base,content,send,hud,state,until,sleep,pass,out,inspect})=>{
+module.exports=async({call,evaluate,attach,page,base,content,send,hud,state,until,sleep,pass,out})=>{
  const {targetId}=await call('Target.createTarget',{url:base+'popup.html'}),popup=await attach(targetId);
- await until('slider existente',()=>evaluate(popup,'document.querySelector("#hud-transparency")&&document.querySelector("#agent option")'));
-
- await evaluate(page,`(()=>{document.querySelector('main').remove();document.querySelector('button').remove();const style=document.createElement('style');style.textContent='body{margin:0;min-height:100vh;background:var(--paper);color:var(--ink);font:16px/1.7 system-ui}article{padding:24px;display:grid;grid-template-columns:1fr 470px;gap:50px}section{min-width:0}h1{font-size:26px;line-height:1.3}p{color:inherit;line-height:1.7}figure{height:100px;margin:12px 0;background:linear-gradient(125deg,#0369a1 0 30%,#7dd3fc 30% 52%,#d97706 52% 74%,#a3e635 74%);border-radius:8px}.underlay-probe{position:fixed;white-space:nowrap;font:15px/20px system-ui;letter-spacing:.02em;pointer-events:none;background:var(--paper)}';document.head.append(style);const article=document.createElement('article');article.innerHTML='<section><small>PÁGINA DE VALIDAÇÃO · GLASS</small><h1>Transparência e desfoque independentes</h1><p>O fundo estrutural permite reconhecer o conteúdo desta página. Os cartões e controles mantêm sua própria superfície de leitura.</p><figure></figure><p>Compare o mesmo HUD nos extremos do controle existente no Popup.</p></section><section><h1>Texto atrás do HUD</h1>'+Array.from({length:15},(_,i)=>'<p>Parágrafo '+(i+1)+': textos, imagens e elementos da página permanecem atrás da interface flutuante.</p>').join('')+'</section>';document.body.append(article);const probe=document.createElement('div');probe.className='underlay-probe';probe.textContent='Página: texto reconhecível 123';document.body.append(probe);})()`);
- const before=await state(),observations=[];
- const snapshot=()=>hud(`(()=>{const selectors=['.ext-hud-card','.ext-hud-panel','.ext-hud-header','.ext-hud-panel>.ext-hud-glass','.ext-hud-header>.ext-hud-glass','.ext-hud-body','.fm-global-hud','.fm-global-jobs','.fm-global-card:not([data-active="true"])','.fm-global-card[data-active="true"]','.fm-global-player','.ext-hud-title','#ext-btn-toggle','[data-action=panic]','.fm-hud-task-wave'];const layers={};for(const selector of selectors){const n=h.querySelector(selector);if(!n)continue;const read=pseudo=>{const s=getComputedStyle(n,pseudo);return Object.fromEntries(['background','backgroundColor','backgroundImage','opacity','backdropFilter','boxShadow','color','textShadow','content','width','height'].map(key=>[key,s[key]]));};layers[selector]={...read(null),before:read('::before'),after:read('::after')};}const r=h.querySelector('.ext-hud-card').getBoundingClientRect();return{layers,rect:{x:r.x,y:r.y,width:r.width,height:r.height},level:h.querySelector('.ext-hud-card').dataset.transparency};})()`);
+ await until('sliders existentes',()=>evaluate(popup,'typeof document.querySelector("#hud-transparency")?.oninput==="function"&&typeof document.querySelector("#hud-content-transparency")?.oninput==="function"'));
+ const initial=await state();
+ assert.equal(await hud('h.querySelector(".fm-global-player")'),null);
+ assert.equal(await hud('h.querySelector("[data-action=panic]")'),null);
+ const selectors=['.ext-hud-card','.ext-hud-panel','.ext-hud-header','.ext-hud-panel>.ext-hud-glass','.ext-hud-header>.ext-hud-glass','.ext-hud-body','.fm-global-hud','.fm-global-jobs','.fm-global-card:not([data-active="true"])','.fm-global-card[data-active="true"]','.ext-hud-title','#ext-btn-toggle','.fm-global-editor','.fm-hud-task-wave'];
+ const snapshot=()=>hud('(()=>{const layers={};for(const selector of '+JSON.stringify(selectors)+'){const n=h.querySelector(selector);if(!n)continue;const read=pseudo=>{const s=getComputedStyle(n,pseudo);return Object.fromEntries(["background","backgroundColor","backgroundImage","opacity","backdropFilter","boxShadow","color","textShadow","borderTopColor","borderTopWidth","width","height"].map(key=>[key,s[key]]));};const r=n.getBoundingClientRect();layers[selector]={...read(null),before:read("::before"),after:read("::after"),rect:[r.width,r.height]};}return{layers,rect:(()=>{const r=h.querySelector(".ext-hud-card").getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height}})(),level:h.querySelector(".ext-hud-card").dataset.transparency,contentLevel:h.querySelector(".ext-hud-card").dataset.contentTransparency,borderStrength:getComputedStyle(h.querySelector(".ext-hud-card")).getPropertyValue("--hud-border-strength").trim()};})()');
  const save=async name=>{await call('Page.bringToFront',{},page);const shot=await call('Page.captureScreenshot',{format:'png'},page);fs.writeFileSync(path.join(out,name+'.png'),Buffer.from(shot.data,'base64'));};
- // A line of ordinary page text lies in the structural part of the header row,
- // beside (rather than underneath) its functional heading label.
- const position=await hud('(()=>{const r=h.querySelector(".fm-global-card-header").getBoundingClientRect();return{x:r.x+104,y:r.y+Math.max(0,(r.height-20)/2)}})()');
- await evaluate(page,'(()=>{const p=document.querySelector(".underlay-probe");p.style.left='+JSON.stringify(position.x+'px')+';p.style.top='+JSON.stringify(position.y+'px')+'})()');
- for(const [theme,paper,ink]of [['clara','#f4f6fa','#172033'],['escura','#101a2c','#e3eaf6'],['texto','#fffdf5','#211a10']]){
-  await evaluate(page,'document.body.style.setProperty("--paper",'+JSON.stringify(paper)+');document.body.style.setProperty("--ink",'+JSON.stringify(ink)+')');
-  const extremes=[];
-  for(const [level,key,code]of [[0,'Home',36],[100,'End',35]]){
-   await call('Page.bringToFront',{},popup);await evaluate(popup,'document.querySelector("#hud-transparency").focus()');
-   for(const type of ['rawKeyDown','keyUp'])await call('Input.dispatchKeyEvent',{type,key,code:key,windowsVirtualKeyCode:code},popup);
-   await until('transparência '+level,()=>hud('h.querySelector(".ext-hud-card").dataset.transparency==='+JSON.stringify(String(level))));await sleep(80);
-   const observed=await snapshot();observed.theme=theme;observations.push(observed);extremes.push(observed);await save('transparencia-'+theme+'-'+level);
+ const setSlider=async(which,level)=>{
+  const id=which==='structure'?'hud-transparency':'hud-content-transparency',key=which==='structure'?'hudTransparency':'hudContentTransparency',dataset=which==='structure'?'transparency':'contentTransparency';
+  await call('Page.bringToFront',{},popup);
+  await evaluate(popup,'(()=>{const input=document.querySelector("#'+id+'");input.value='+level+';input.dispatchEvent(new Event("input",{bubbles:true}));})()');
+  await until(key+'='+level+' saved/reflected',async()=>{
+   const stored=await evaluate(popup,'chrome.storage.local.get('+JSON.stringify(key)+').then(x=>x['+JSON.stringify(key)+'])');
+   return stored===level&&await hud('h.querySelector(".ext-hud-card").dataset.'+dataset+'==='+JSON.stringify(String(level)));
+  });
+ };
+ const alpha=color=>{const slash=color.match(/\/\s*([\d.]+)\s*\)$/);if(slash)return Number(slash[1]);if(color.startsWith('rgb('))return 1;const rgba=color.match(/,\s*([\d.]+)\s*\)$/);return rgba?Number(rgba[1]):1;};
+ const rgb=color=>color.startsWith('rgba(')?color.replace(/^rgba\((.*),\s*[\d.]+\)$/,'rgb($1)'):color;
+ const alphaFor=(middle,level)=>level<=50?middle*level/50:middle+(1-middle)*(level-50)/50;
+ const near=(actual,expected,label)=>assert.ok(Math.abs(actual-expected)<.012,label+': '+actual+' != '+expected);
+ const functionalKeys=['.fm-global-card:not([data-active="true"])','.fm-global-card[data-active="true"]','.ext-hud-title','#ext-btn-toggle','.fm-global-editor','.fm-hud-task-wave'];
+ const withoutBackground=value=>{const copy=structuredClone(value);delete copy.background;delete copy.backgroundColor;delete copy.backgroundImage;return copy;};
+ const themes=[['clara','#f4f6fa','#172033'],['escura','#101a2c','#e3eaf6'],['texto','#fffdf5','#211a10']];
+ const observations=[];
+ for(const [theme,paper,ink]of themes){
+  await evaluate(page,`(()=>{
+   document.body.style.background=${JSON.stringify(paper)};document.body.style.color=${JSON.stringify(ink)};
+   document.querySelector('main').style.cssText='max-width:none;padding:24px';
+   document.querySelectorAll('main > p.validation-text').forEach(node=>node.remove());
+   if(${theme==='texto'})for(let index=0;index<18;index++){
+    const line=document.createElement('p');line.className='validation-text';line.style.color='inherit';
+    line.textContent=('Linha '+(index+1)+' · Texto de referência atrás do vidro. ').repeat(5);document.querySelector('main').append(line);
+   }
+  })()`);
+  await setSlider('structure',50);await setSlider('content',50);await sleep(80);
+  const baseView=await snapshot(),baseStructure=baseView.layers['.ext-hud-panel>.ext-hud-glass'],baseRail=baseView.layers['.ext-hud-header>.ext-hud-glass'];
+  assert.ok(baseStructure&&baseRail,'as duas superfícies estruturais estão visíveis');
+  for(const level of [0,25,50,75,100]){
+   await setSlider('structure',level);await sleep(40);
+   const seen=await snapshot();seen.theme=theme;observations.push(seen);
+   const structural=seen.layers['.ext-hud-panel>.ext-hud-glass'],rail=seen.layers['.ext-hud-header>.ext-hud-glass'];
+   near(alpha(structural.backgroundColor),alphaFor(.49,level),'estrutura '+theme+' '+level);
+   near(alpha(rail.backgroundColor),alphaFor(.44,level),'barra '+theme+' '+level);
+   assert.equal(rgb(structural.backgroundColor),rgb(baseStructure.backgroundColor),'a cor estrutural se mantém');
+   assert.equal(rgb(rail.backgroundColor),rgb(baseRail.backgroundColor),'a cor da barra se mantém');
+   assert.deepEqual(seen.rect,baseView.rect,'transparência não altera o layout');
+   assert.equal(seen.borderStrength,baseView.borderStrength,'a transparência não altera a força da borda');
+   for(const selector of functionalKeys){
+    if(!baseView.layers[selector]||!seen.layers[selector])continue;
+    assert.deepEqual(withoutBackground(seen.layers[selector]),withoutBackground(baseView.layers[selector]),selector+': estrutural muda só fundos');
+    assert.equal(seen.layers[selector].backgroundColor,baseView.layers[selector].backgroundColor,selector+': superfície funcional independente');
+    assert.equal(seen.layers[selector].backgroundImage,baseView.layers[selector].backgroundImage,selector+': gradiente funcional independente');
+   }
+   if([0,50,100].includes(level))await save('estrutura-'+theme+'-'+level);
   }
-  if(!inspect){
-   const [opaque,clear]=extremes;assert.deepEqual(opaque.rect,clear.rect,'slider não altera layout');
-   for(const s of ['.ext-hud-panel>.ext-hud-glass','.ext-hud-header>.ext-hud-glass']){const a=opaque.layers[s],b=clear.layers[s];assert.equal(b.opacity,'1');assert.equal(a.backdropFilter,b.backdropFilter,'blur independente do slider');assert.equal(b.backdropFilter,'none');assert.notEqual(a.background,b.background);assert.ok(Number(b.backgroundColor.match(/,\s*([\d.]+)\)$/)[1])<=.04,'fundo estrutural altamente translúcido');assert.equal(b.backgroundImage,'none');}
-   for(const s of ['.ext-hud-panel','.ext-hud-header','.ext-hud-body','.fm-global-hud','.fm-global-jobs']){assert.equal(clear.layers[s].backgroundColor,'rgba(0, 0, 0, 0)');assert.equal(clear.layers[s].backdropFilter,'none','nenhum filtro amplo sobre a camada funcional');}
-   assert.equal(clear.layers['.ext-hud-card'].opacity,'1');assert.equal(clear.layers['.ext-hud-card'].backdropFilter,'none');
-   for(const s of ['.fm-global-card:not([data-active="true"])','.fm-global-card[data-active="true"]','.fm-global-player','.ext-hud-title','#ext-btn-toggle','[data-action=panic]','.fm-hud-task-wave']){assert.deepEqual(opaque.layers[s],clear.layers[s],s+' deve preservar seu material funcional');}
-   pass('fundos '+theme+': slider altera somente material estrutural, blur fixo reduzido e conteúdo funcional preservado');
+  await setSlider('structure',50);
+  const beforeContent=await snapshot();
+  for(const level of [0,25,50,75,100]){
+   await setSlider('content',level);await sleep(40);
+   const seen=await snapshot();seen.theme=theme;observations.push(seen);
+   const active=seen.layers['.fm-global-card[data-active="true"]'],inactive=seen.layers['.fm-global-card:not([data-active="true"])'];
+   const activeBase=beforeContent.layers['.fm-global-card[data-active="true"]'],inactiveBase=beforeContent.layers['.fm-global-card:not([data-active="true"])'];
+   if(active&&activeBase)near(alpha(active.backgroundColor),alphaFor(.8,level),'elemento ativo '+theme+' '+level);
+   if(inactive&&inactiveBase)near(alpha(inactive.backgroundColor),alphaFor(.76,level),'elemento inativo '+theme+' '+level);
+   const button=seen.layers['#ext-btn-toggle'],editor=seen.layers['.fm-global-editor'];
+   const stops=[...button.backgroundImage.matchAll(/rgba?\([^)]*\)/g)].map(([color])=>color);
+   for(const [index,rgbValue,base] of [[0,'rgb(126, 193, 203)',41/255],[4,'rgb(41, 55, 70)',217/255]]){
+    assert.equal(rgb(stops[index]),rgbValue,'cor fixa do gradiente Glass');
+    near(alpha(stops[index]),alphaFor(base,level),'alfa do gradiente Glass');
+   }
+   if(editor){assert.equal(rgb(editor.backgroundColor),'rgb(24, 24, 24)');near(alpha(editor.backgroundColor),alphaFor(1,level),'editor sólido Glass');}
+
+   assert.deepEqual(seen.rect,beforeContent.rect,'transparência dos elementos não altera o layout');
+   assert.equal(seen.layers['.ext-hud-panel>.ext-hud-glass'].backgroundColor,beforeContent.layers['.ext-hud-panel>.ext-hud-glass'].backgroundColor,'slider dos elementos não altera estrutura');
+   assert.equal(seen.borderStrength,beforeContent.borderStrength,'o controle conserva a borda');
+   for(const selector of functionalKeys){
+    if(!beforeContent.layers[selector]||!seen.layers[selector])continue;
+    assert.deepEqual(withoutBackground(seen.layers[selector]),withoutBackground(beforeContent.layers[selector]),selector+': elementos mudam só fundos');
+   }
+   if([0,50,100].includes(level))await save('elementos-'+theme+'-'+level);
   }
  }
- await call('Page.bringToFront',{},popup);await evaluate(popup,'document.querySelector("#hud-content-transparency").focus()');
- for(const type of ['rawKeyDown','keyUp'])await call('Input.dispatchKeyEvent',{type,key:'End',code:'End',windowsVirtualKeyCode:35},popup);
- await until('transparência interna máxima',()=>hud('h.querySelector(".ext-hud-card").dataset.contentTransparency==="100"'));
- await save('internos-maximo-texto');
+ await setSlider('content',100);await setSlider('structure',100);await save('hud-elementos-opacos');
  fs.writeFileSync(path.join(out,'camadas-computadas.json'),JSON.stringify(observations,null,2));
- assert.deepEqual((await state()).jobs,before.jobs,'estilo não altera tarefas');
- await hud('h.querySelector("#ext-btn-toggle").click()');await until('minimização preservada',()=>hud('h.querySelector(".ext-hud-card").dataset.minimized==="true"'));await save('transparencia-barra-100');
- await hud('h.querySelector("#ext-btn-toggle").click()');await until('expansão preservada',()=>hud('h.querySelector(".ext-hud-card").dataset.minimized==="false"'));
- if(!inspect)pass('tarefas, layout, raio e barra minimizada preservados');
+ assert.deepEqual((await state()).jobs,initial.jobs,'os controles visuais não alteram tarefas');
+ pass('slider estrutural e de elementos: níveis 0/25/50/75/100, cores preservadas e apenas fundos alterados em três fundos');
+ pass('transparências independentes mantêm bordas, ícones, texto, dimensões e tarefas');
  await call('Target.closeTarget',{targetId});
 };

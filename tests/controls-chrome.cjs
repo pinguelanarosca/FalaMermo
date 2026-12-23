@@ -11,7 +11,18 @@ const root = path.resolve(__dirname, '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'falamermo-controls-'));
 const extension = path.join(temp, 'extension');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const server = http.createServer((_req, res) => {
+const server = http.createServer((req, res) => {
+    if(process.env.FALAMERMO_GLOBAL_PAUSE_ONLY){
+        if(req.url==='/manifest.json'){res.setHeader('Content-Type','application/manifest+json');res.end(JSON.stringify({id:'/',name:'FalaMermo pause test',short_name:'Pause test',start_url:'/',display:'standalone',icons:[{src:'/icon.svg',sizes:'any',type:'image/svg+xml'}]}));return;}
+        if(req.url==='/icon.svg'){res.setHeader('Content-Type','image/svg+xml');res.end('<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><rect width="512" height="512" fill="#246"/></svg>');return;}
+        if(req.url==='/sw.js'){res.setHeader('Content-Type','text/javascript');res.end('self.addEventListener("fetch",()=>{});');return;}
+        res.setHeader('Content-Type','text/html');res.end('<!doctype html><title>Global pause test</title><link rel="manifest" href="/manifest.json"><textarea autofocus></textarea><script>navigator.serviceWorker.register("/sw.js")</script>');return;
+    }
+    if (req.url === '/interpretation-image.svg') {
+        res.setHeader('Content-Type', 'image/svg+xml');
+        res.end('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="crimson"/></svg>');
+        return;
+    }
     res.setHeader('Content-Type', 'text/html');
     res.end('<!doctype html><textarea autofocus aria-label="Campo de ditado"></textarea>');
 });
@@ -26,7 +37,7 @@ function call(method, params = {}, sessionId) {
         const timer = setTimeout(() => {
             pending.delete(id);
             reject(Error('Timeout ' + method + (params.expression?' · '+params.expression.slice(0,100):'')));
-        }, 10000);
+        }, process.env.FALAMERMO_RECOVERY_STORAGE_ONLY ? 60000 : 10000);
         pending.set(id, {resolve, reject, timer, method, expression:params.expression?.slice(0,100)});
         chrome.stdio[3].write(JSON.stringify({id, method, params, sessionId}) + '\0');
     });
@@ -62,7 +73,23 @@ async function target(url, options = {}) {
 }
 
 function liveFixture() {
+    if(globalThis.fixtureFunctional08||globalThis.fixtureSttFinalization){
+        const originalFetch=globalThis.fetch;
+        globalThis.fetch=async (url,options)=>{
+            const endpoint=new URL(url,location.href);
+            if(endpoint.origin===location.origin)return originalFetch(url,options);
+            if(endpoint.hostname!=='generativelanguage.googleapis.com'||endpoint.pathname!=='/v1beta/decisions')
+                throw Error('Endpoint externo bloqueado pelo ensaio.');
+            const request=JSON.parse(options.body),input=JSON.parse(request.input);
+            const plan=globalThis.fixtureDecisionPlan?.shift()||(globalThis.fixtureSttFinalization?{http:503}:{});
+            (globalThis.fixtureDecisions??=[]).push({model:request.model,input});
+            if(plan.retranscription)globalThis.fixtureFinalPhrase=plan.retranscription;
+            if(plan.http)return new Response('',{status:plan.http});
+            return Response.json({answers:{selection:{type:'choice',choice:plan.choice||'a'}}});
+        };
+    }
     const NativeAudioContext = globalThis.AudioContext;
+    globalThis.fixtureNativeWebSocket = globalThis.WebSocket;
     globalThis.AudioContext = class extends NativeAudioContext {
         constructor(options) { super({...options, sinkId: {type: 'none'}}); }
     };
@@ -99,25 +126,40 @@ function liveFixture() {
                 return;
             }
             if (!this.dictation) {
+                this.fixtureTurn = packet.clientContent;
+                this.fixtureAnswered = false;
                 fixtureTurns.push(this);
                 return;
             }
             const input = packet.realtimeInput;
+            if (input?.activityStart) { this.fixturePcmBytes = 0; this.fixtureActivityStartByte = this.fixtureStreamBytes || 0; }
+            if (input?.audio) { const bytes=atob(input.audio.data).length; this.fixturePcmBytes = (this.fixturePcmBytes || 0) + bytes; this.fixtureStreamBytes=(this.fixtureStreamBytes||0)+bytes; }
+            if (input?.activityEnd || input?.audioStreamEnd) this.fixtureActivityEnded = true;
+            if (input?.audio && this.fixtureAccount==='fixture-replay-selected') (this.fixtureReplayPackets??=[]).push(input.audio.data);
+            if (globalThis.fixtureControlledFinalization) return;
             if (input?.audio && globalThis.fixtureVadWire) (this.fixtureAudio??=[]).push(input.audio.data);
-            const phrase=globalThis.fixtureNumbered?'Bloco '+this.fixtureBlock+'.':'Ditado de teste.';
+            if (globalThis.fixturePcmWithoutTranscript) {
+                if (input?.audio) this.fixtureSawPcm = true;
+                return;
+            }
+            if (input?.audio && globalThis.fixtureLatencyProbe) this.fixtureProbePackets=(this.fixtureProbePackets||0)+1;
+            const phrase=globalThis.fixtureFinalPhrase??(globalThis.fixtureNumbered?'Bloco '+this.fixtureBlock+'.':'Ditado de teste.');
             if (input?.audio && globalThis.fixtureSilentHypothesis && !this.fixtureSilentReply && !/[^\x00]/.test(atob(input.audio.data))) {
                 this.fixtureSilentReply = true;
                 this.receive({interimInputTranscription: {text: '¿Qué?'}});
                 this.receive({inputTranscription: {text: '¿Qué?', finished: true}});
             }
-            if (input?.audio && !this.partial && !globalThis.fixtureNoInterim) {
+            if (input?.audio && !this.partial && !globalThis.fixtureNoInterim &&
+                (!globalThis.fixtureLatencyProbe || this.fixtureProbePackets>=3)) {
                 this.partial = true;
-                this.receive({interimInputTranscription: {text: phrase.slice(0,-1)}});
+                this.fixtureHypothesisAt??=Date.now();
+                this.receive({interimInputTranscription: {text: globalThis.fixtureInterimPhrase??phrase.slice(0,-1)}});
             }
             if (input?.activityEnd || input?.audioStreamEnd) {
                 this.partial = false;
-                const complete = () => queueMicrotask(() => this.receive({inputTranscription: {text: phrase, finished: true}, turnComplete: true, interactionStatus: 'IDLE'}));
-                if (globalThis.fixtureHoldStt) fixtureSttHeld.push({complete,account:this.fixtureAccount});
+                const inputTranscription = {text: phrase,startOffset:((this.fixtureActivityStartByte||0)/32000)+'s',endOffset:(((this.fixtureActivityStartByte||0)+this.fixturePcmBytes)/32000)+'s'};
+                const complete = () => queueMicrotask(() => {this.fixtureFinalAt??=Date.now();this.receive({inputTranscription,...(globalThis.fixtureFunctional08?{turnComplete:true}:{})});});
+                if (globalThis.fixtureHoldStt||globalThis.fixtureLatencyProbe&&this.fixtureBlock===1) fixtureSttHeld.push({complete,account:this.fixtureAccount});
                 else complete();
             }
         }
@@ -134,8 +176,14 @@ function liveFixture() {
         if (/\.(js|html|css|json)$/.test(file)) fs.copyFileSync(path.join(root, file), path.join(extension, file));
     }
     fs.cpSync(path.join(root, 'icons'), path.join(extension, 'icons'), {recursive: true});
+    if(process.env.FALAMERMO_GLOBAL_PAUSE_ONLY){
+        if(process.env.FALAMERMO_GLOBAL_PAUSE_BASELINE)for(const name of ['background.js','offscreen.js','global-jobs.js','global-hud.js','diagnostics-runtime.js'])fs.copyFileSync(path.join(process.env.FALAMERMO_GLOBAL_PAUSE_BASELINE,name),path.join(extension,name));
+        const file=path.join(extension,'manifest.json'),manifest=JSON.parse(fs.readFileSync(file));manifest.host_permissions.push('<all_urls>');fs.writeFileSync(file,JSON.stringify(manifest));
+        const background=path.join(extension,'background.js'),source=fs.readFileSync(background,'utf8');
+        fs.writeFileSync(background,source.replace('const globalJobs=globalThis.GlobalJobs.create(','const globalJobs=globalThis.fixtureGlobalJobs=globalThis.GlobalJobs.create('));
+    }
     if (fs.existsSync(path.join(root,'vad-assets'))) fs.cpSync(path.join(root,'vad-assets'),path.join(extension,'vad-assets'),{recursive:true});
-    if(process.env.FALAMERMO_VAD_ONLY){
+    if(process.env.FALAMERMO_VAD_ONLY||process.env.FALAMERMO_STT_LATENCY_ONLY){
         const file=path.join(extension,'background.js');
         fs.writeFileSync(file,fs.readFileSync(file,'utf8').replace(
             "type: 'STT_VAD_OFFSCREEN', target: 'offscreen', payload",
@@ -143,10 +191,30 @@ function liveFixture() {
         ).replace(
             'if(globalPanic||!chrome.offscreen?.closeDocument',
             'if(globalThis.fixtureVadKeepOffscreen||globalPanic||!chrome.offscreen?.closeDocument'
+        ).replace(
+            "if(event.jobId&&(!Number.isSafeInteger(event.eventSeq)",
+            "if(globalThis.fixtureInvalidSttAck&&event.event==='stt-final'){globalThis.fixtureInvalidSttAttempts=(globalThis.fixtureInvalidSttAttempts||0)+1;return{success:true,jobId:event.jobId,eventSeq:event.eventSeq-1,result:'applied'};}if(event.jobId&&(!Number.isSafeInteger(event.eventSeq)"
+        ).replace(
+            "case 'LIVE_OFFSCREEN_RECONCILE': {",
+            "case 'LIVE_OFFSCREEN_RECONCILE': {if(globalThis.fixtureInvalidSttAck)return{success:false};"
         ));
     }
+    if(process.env.FALAMERMO_WS_TRANSPORT_ONLY){
+        // The wire fixture reads final counters from the offscreen context after Stop/Cancel.
+        const file=path.join(extension,'background.js');
+        const idleGuard='if(globalPanic||!chrome.offscreen?.closeDocument';
+        const source=fs.readFileSync(file,'utf8');
+        assert.ok(source.includes(idleGuard));
+        fs.writeFileSync(file,source.replace(idleGuard,'if(globalThis.fixtureKeepWireCounters||globalPanic||!chrome.offscreen?.closeDocument'));
+    }
+    if(process.env.FALAMERMO_INTERPRET_ONLY)require('./interpretation-chrome-cases.cjs').install(extension);
     const offscreenFile = path.join(extension, 'offscreen.html');
-    fs.writeFileSync(path.join(extension, 'controls-fixture.js'), '(' + liveFixture.toString() + ')();');
+    fs.writeFileSync(path.join(extension, 'controls-fixture.js'), (process.env.FALAMERMO_FUNCIONAL08_ONLY?'globalThis.fixtureFunctional08=true;':
+        (process.env.FALAMERMO_STT_FINALIZATION_ONLY||process.env.FALAMERMO_STT_MANUAL_ONLY||
+         process.env.FALAMERMO_STT_EDITOR_REANCHOR_ONLY||process.env.FALAMERMO_STT_REPLAY_ONLY||
+         process.env.FALAMERMO_STT_ARBITRATION_ONLY)?'globalThis.fixtureSttFinalization=true;':'')+'(' + liveFixture.toString() + ')();' +
+        (process.env.FALAMERMO_STT_ARBITRATION_ONLY||process.env.FALAMERMO_STT_FINALIZATION_ONLY||process.env.FALAMERMO_STT_MANUAL_ONLY||process.env.FALAMERMO_STT_EDITOR_REANCHOR_ONLY||process.env.FALAMERMO_STT_REPLAY_ONLY?'globalThis.fixtureControlledFinalization=true;':'') +
+        (process.env.FALAMERMO_PCM_NOTICE_ONLY ? '\nglobalThis.fixturePcmWithoutTranscript = true;' : ''));
     fs.writeFileSync(offscreenFile, fs.readFileSync(offscreenFile, 'utf8').replace('<body>', '<body><script src="controls-fixture.js"></script>'));
     const playerFile = path.join(extension, 'offscreen.js');
     fs.writeFileSync(playerFile, fs.readFileSync(playerFile, 'utf8').replace(
@@ -154,7 +222,11 @@ function liveFixture() {
     ).replace(
         'return stopAllOperations();','return stopAllOperations().then(async result=>{if(globalThis.fixtureHoldPanic)await new Promise(resolve=>globalThis.fixtureReleasePanic=resolve);return result;});'
     ).replace(
-        /\}\)\(\);\s*$/, 'globalThis.fixtureJobs = jobs; })();'
+        /\}\)\(\);\s*$/, process.env.FALAMERMO_STT_ARBITRATION_ONLY
+            ? 'globalThis.fixtureJobs = jobs; globalThis.fixtureGetSttScheduler = getSttScheduler; })();'
+            : process.env.FALAMERMO_RECOVERY_STORAGE_ONLY
+                ? 'globalThis.fixtureJobs = jobs; globalThis.fixturePreserveSttAudio = preserveSttAudio; globalThis.fixtureDictations = dictations; globalThis.fixtureMaintainRecovery = maintainRecovery; })();'
+                : 'globalThis.fixtureJobs = jobs; })();'
     ));
     const contentFile = path.join(extension, 'content.js');
     fs.writeFileSync(contentFile, fs.readFileSync(contentFile, 'utf8').replace(
@@ -163,7 +235,13 @@ function liveFixture() {
         'let cachedActiveAgentId = null;', 'let cachedActiveAgentId = null; globalThis.fixtureActiveAgent = () => cachedActiveAgentId;'
     ).replace(
         'capture.unwatch=globalThis.DictationRuntime.watchCapture',
-        'if(globalThis.fixtureVadInput){capture.fixtureHandler=node.port.onmessage;node.port.onmessage=event=>{if(event.data?.type==="flushed")capture.fixtureHandler(event);};}capture.unwatch=globalThis.DictationRuntime.watchCapture'
+        'if(globalThis.fixtureVadInput){capture.fixtureHandler=node.port.onmessage;node.port.onmessage=event=>{if(event.data?.type==="flushed")capture.fixtureHandler(event);else if(globalThis.fixtureReanchorCapture&&event.data instanceof ArrayBuffer)globalThis.DictationRuntime.captureFrame(capture,event.data.byteLength/4);};}capture.unwatch=globalThis.DictationRuntime.watchCapture'
+    ));
+    const hudControllerSource=fs.readFileSync(contentFile,'utf8');
+    assert.ok(hudControllerSource.includes('exports.hud = HudController.getInstance();'));
+    fs.writeFileSync(contentFile,hudControllerSource.replace(
+        'exports.hud = HudController.getInstance();',
+        'globalThis.fixtureHudController=exports.hud = HudController.getInstance();'
     ));
     await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
     // O dispositivo padrão do Chrome emite um tom; o VAD duplo o rejeita corretamente.
@@ -183,7 +261,7 @@ function liveFixture() {
     if(!process.env.FALAMERMO_GHOST_PHYSICAL)args.push('--use-file-for-fake-audio-capture='+microphoneFile);
     if(process.env.FALAMERMO_GHOST_PHYSICAL)args.splice(args.indexOf('--use-fake-device-for-media-stream'),1);
     if (!process.env.FALAMERMO_HEADED) args.unshift('--headless');
-    chrome = spawn(process.env.FALAMERMO_CHROME || 'google-chrome', args, {stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe']});
+    chrome = spawn(process.env.FALAMERMO_CHROME || 'google-chrome', args, {env:process.env.FALAMERMO_GLOBAL_PAUSE_ONLY?{...process.env,XDG_DATA_HOME:path.join(temp,'xdg-data'),XDG_CONFIG_HOME:path.join(temp,'xdg-config')}:process.env,stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe']});
     chrome.stderr.pipe(fs.createWriteStream(path.join(temp, 'chrome.log')));
     let buffer = '';
     chrome.stdio[4].on('data', chunk => {
@@ -228,9 +306,94 @@ function liveFixture() {
         type, key: ' ', code: 'Space', windowsVirtualKeyCode: 32, modifiers: 10, autoRepeat
     }, session);
     const press = async session => { await key('rawKeyDown', false, session); await key('keyUp', false, session); };
+    if (process.env.FALAMERMO_STT_PERFORMANCE_ONLY) {
+        const secret=await content(`chrome.storage.local.get('api').then(x=>Boolean(x.api?.apiKeys?.length),()=>false)`);
+        assert.equal(secret,false);
+        const requested=await content(`chrome.runtime.sendMessage({type:'STT_VIEW_PREFS',keys:['api']})`);
+        assert.equal(requested.success,false);
+        const settings=await content(`chrome.runtime.sendMessage({type:'STT_VIEW_PREFS',keys:['ui','sttRecognition']})`);
+        assert.equal(settings.success,true);
+        await evaluate(worker,`chrome.storage.local.get('ui').then(({ui})=>chrome.storage.local.set({ui:{...ui,lensOutputLanguage:'pt-BR',fixturePrivate:'not for content'}}))`);
+        const updated=await content(`chrome.runtime.sendMessage({type:'STT_VIEW_PREFS',keys:['ui']})`);
+        assert.equal(updated.values.ui.lensOutputLanguage,'pt-BR');
+        assert.equal(Object.hasOwn(updated.values.ui,'fixturePrivate'),false);
+        assert.equal(await evaluate(worker,`chrome.storage.local.get('api').then(x=>x.api.apiKeys.length)`),1);
+        console.log('PASS credencial fictícia restrita ao contexto confiável; ponte de preferências sanitizada');
+        const result=await content(`(()=>{
+            const r=new DictationRuntime.Pcm16Resampler(48000),source=new Float32Array(48000);
+            const started=performance.now(),first=r.convert(source),tail=r.finish();
+            return {bytes:first.length+tail.length,elapsedMs:performance.now()-started,delayMs:r.delayMs};
+        })()`);
+        assert.equal(result.bytes,32000);
+        console.log('PASS conversor de PCM no Chrome '+JSON.stringify(result));
+        for(const delay of [500,2000,5000]){
+            await content(`(()=>{
+                const stt=fixtureStt;
+                globalThis.fixtureColdBase??=stt.sendLiveMessage.bind(stt);
+                globalThis.fixtureCold={};
+                stt.sendLiveMessage=async msg=>{
+                    if(msg.type==='STT_LOCAL_VAD'&&msg.payload?.operation==='open'){
+                        fixtureCold.at=performance.now();
+                        await new Promise(resolve=>setTimeout(resolve,${delay}));
+                    }
+                    return fixtureColdBase(msg);
+                };
+                document.querySelector('textarea').focus();
+                void stt.startLiveRecording('narrator');
+            })()`);
+            await waitFor('preparo VAD retardado',()=>content('fixtureCold.at'));
+            assert.equal(await content('fixtureStt.isRecording'),false);
+            assert.equal(await content('fixtureStt.liveCapture.physicalFrames||0'),0);
+            await waitFor('captura fisicamente pronta',()=>content('fixtureStt.isRecording&&fixtureStt.liveCapture.physicalFrames>0'),12000);
+            const ms=await content('Math.round(performance.now()-fixtureCold.at)');
+            assert.ok(ms>=delay);
+            await content('fixtureStt.cancelRecording();true');
+            await waitFor('captura liberada',()=>content('!fixtureStt.liveCapture'));
+            console.log('PASS preparo frio '+JSON.stringify({delay,ms}));
+        }
+
+        return;
+    }
+    if(process.env.FALAMERMO_FUNCIONAL08_ONLY){
+        await require('./funcional-08-chrome.cjs')({content,evaluate,worker,locate,attach,waitFor,base,target});
+        return;
+    }
+    if (process.env.FALAMERMO_GLOBAL_PAUSE_ONLY) {
+        await require('./global-pause-chrome.cjs')({content,evaluate,worker,locate,attach,waitFor,base,target,call,page,contexts});
+        return;
+    }
+    if (process.env.FALAMERMO_RECOVERY_STORAGE_ONLY) {
+        await require('./stt-recovery-storage-chrome.cjs')({content,evaluate,worker,locate,attach,waitFor,base,target,call,capturePage:page});
+        return;
+    }
+    if (process.env.FALAMERMO_STT_INTEGRITY_ONLY) {
+        await require('./stt-integrity-chrome.cjs')({content,evaluate,worker,locate,attach,waitFor,base,target,call,page});
+        return;
+    }
+    if (process.env.FALAMERMO_WS_TRANSPORT_ONLY) {
+        await evaluate(worker,'globalThis.fixtureKeepWireCounters=true');
+        await require('./stt-websocket-transport-chrome.cjs')({content, evaluate, worker, locate, attach, waitFor, base, target, call});
+        return;
+    }
+    if (process.env.FALAMERMO_STT_ARBITRATION_ONLY||process.env.FALAMERMO_STT_FINALIZATION_ONLY||process.env.FALAMERMO_STT_MANUAL_ONLY||process.env.FALAMERMO_STT_EDITOR_REANCHOR_ONLY||process.env.FALAMERMO_STT_REPLAY_ONLY) {
+        await require('./stt-finalization-chrome.cjs')({content,evaluate,worker,locate,attach,waitFor,base,target,page,press,job,call});
+        return;
+    }
+    if (process.env.FALAMERMO_QUEUE_INTEGRITY_ONLY) {
+        await require('./stt-queue-integrity-chrome.cjs')({content, evaluate, worker, locate, attach, waitFor, base, target});
+        return;
+    }
+    if (process.env.FALAMERMO_STT_ACK_ONLY) {
+        await require('./stt-audio-ack-chrome.cjs')({content, evaluate, worker, locate, attach, waitFor, base, target});
+        return;
+    }
+    if (process.env.FALAMERMO_PCM_NOTICE_ONLY) {
+        await require('./stt-pcm-notice-chrome.cjs')({content, evaluate, job, locate, attach, waitFor, base, page, call, press, target});
+        return;
+    }
     const sttCount = async () => ((await state())?.jobs || []).filter(item => item.type === 'STT').length;
     let sttJobId;
-    if(!process.env.FALAMERMO_HUD_AUDIO_ONLY&&!process.env.FALAMERMO_PANIC_ONLY&&!process.env.FALAMERMO_VAD_ONLY)for (const mode of ['final', 'realtime']) {
+    if(!process.env.FALAMERMO_INTERPRET_ONLY&&!process.env.FALAMERMO_HUD_QUICK_ONLY&&!process.env.FALAMERMO_POPUP_GLASS_ONLY&&!process.env.FALAMERMO_HUD_AUDIO_ONLY&&!process.env.FALAMERMO_PANIC_ONLY&&!process.env.FALAMERMO_VAD_ONLY&&!process.env.FALAMERMO_STT_LATENCY_ONLY)for (const mode of ['final', 'realtime']) {
         await waitFor('background inicializado', () => evaluate(worker, 'typeof chrome !== "undefined" && typeof GlobalJobs !== "undefined"'));
     await evaluate(worker, 'chrome.storage.local.set({ui:{dictationInsertion:' + JSON.stringify(mode) + '}})');
         await waitFor(mode, () => content('fixtureStt.insertionMode === ' + JSON.stringify(mode)));
@@ -258,8 +421,8 @@ function liveFixture() {
     let popup, options;
     const popupEval = expression => evaluate(popup.session, expression);
     const optionsEval = expression => evaluate(options.session, expression);
-    const command = async (type, payload) => {
-        const result = await popupEval('chrome.runtime.sendMessage(' + JSON.stringify({type, payload}) + ')');
+    const command = async (type, payload, view=popupEval) => {
+        const result = await view('chrome.runtime.sendMessage(' + JSON.stringify({type, payload}) + ')');
         assert.equal(result.success, true, result.error);
         return result;
     };
@@ -272,7 +435,7 @@ function liveFixture() {
     const defaultInstructions = require('../live-config.js').STT_DEFAULT_INSTRUCTIONS;
     const editedInstructions = 'Preserve siglas.\nMantenha nomes próprios.';
     const editedVocabulary = ['FalaMermo', 'Banco de Dados'];
-    if(!process.env.FALAMERMO_HUD_AUDIO_ONLY&&!process.env.FALAMERMO_VAD_ONLY){
+    if(!process.env.FALAMERMO_INTERPRET_ONLY&&!process.env.FALAMERMO_HUD_QUICK_ONLY&&!process.env.FALAMERMO_POPUP_GLASS_ONLY&&!process.env.FALAMERMO_HUD_AUDIO_ONLY&&!process.env.FALAMERMO_VAD_ONLY&&!process.env.FALAMERMO_STT_LATENCY_ONLY){
     options = await target(base + 'options.html');
     const recognitionForm = () => optionsEval(`(() => ({
         instructions:document.querySelector('#sttRecognitionInstructions')?.value,
@@ -311,7 +474,7 @@ function liveFixture() {
     const openHudSettings = async () => {
         await waitFor('aba anterior de opções fechada', async () => !(await locate(base + 'options.html')));
         const position = await content(`(() => {
-            const rect = fixtureHud.querySelector('button[aria-label="Configurações"]').getBoundingClientRect();
+            const rect = fixtureHud.querySelector('#ext-btn-options').getBoundingClientRect();
             return {x:rect.x + rect.width / 2,y:rect.y + rect.height / 2};
         })()`);
         await call('Target.activateTarget', {targetId: page.targetId});
@@ -340,9 +503,25 @@ function liveFixture() {
             if (!/target|session|context/i.test(error.message)) throw error;
         }
     });
+    if(process.env.FALAMERMO_HUD_QUICK_ONLY){
+        await require('./hud-quick-chrome.cjs')({content,evaluate,worker,status,offscreen,waitFor,target,base,call,page,press,job});
+        return;
+    }
+    if(process.env.FALAMERMO_INTERPRET_ONLY){
+        await require('./interpretation-chrome-cases.cjs').run({content,evaluate,worker,state,status,job,offscreen,waitFor,target,attach,locate,base,sleep,call,page,temp});
+        return;
+    }
+    if(process.env.FALAMERMO_POPUP_GLASS_ONLY){
+        await require('./popup-glass-chrome-cases.cjs')({content,evaluate,worker,state,status,job,offscreen,waitFor,target,attach,locate,base,sleep,call,page});
+        return;
+    }
     if(process.env.FALAMERMO_HUD_AUDIO_ONLY){
         popup=await target(base+'popup.html');
         await require('./hud-audio-chrome-cases.cjs')({content,evaluate,worker,status,job,offscreen,waitFor,target,attach,base,click,act,card,toggle,sleep,call,page});
+        return;
+    }
+    if(process.env.FALAMERMO_STT_LATENCY_ONLY){
+        await require('./stt-latency-chrome-cases.cjs')({content,evaluate,worker,job,status,offscreen,waitFor,sleep,call,page,target,locate,base});
         return;
     }
     if(process.env.FALAMERMO_VAD_ONLY){
@@ -363,8 +542,8 @@ function liveFixture() {
     await waitFor('modo tempo real', () => content('fixtureStt.insertionMode === "realtime"'));
     await call('Page.bringToFront',{},page.session);
     const readEditorDiagnostics=async id=>{
-        const result=await evaluate(worker,'chrome.storage.session.get("liveSttDiagnosticsV1")');
-        return result.liveSttDiagnosticsV1?.jobs.find(item=>item.jobId===id);
+        const result=await evaluate(worker,'LiveSttDiagnostics.read()');
+        return result.jobs.find(item=>item.jobId===id);
     };
     for(const rejectLater of [false,true]){
         await content(`(() => {
@@ -406,11 +585,11 @@ function liveFixture() {
                 const setups=await evaluate(await offscreen(),'fixtureSttSetups.slice(-2)');
                 assert.equal(setups.length,2);
                 for(const setup of setups){
-                    assert.equal(setup.model,'models/gemini-3.8-live');
-                    assert.deepEqual(setup.inputAudioTranscription,{languageCodes:['pt-BR'],customVocabulary:editedVocabulary});
-                    assert.ok(setup.systemInstruction.parts[0].text.startsWith(editedInstructions));
+                    assert.equal(setup.model,'models/gemini-3.5-transcribe-live');
+                    assert.deepEqual(setup.inputAudioTranscription,{languageCodes:['pt-BR'],mode:'VERBATIM',customVocabulary:editedVocabulary});
+                    assert.equal(setup.systemInstruction,undefined);
                 }
-                console.log('STT no Chrome: duas sessões do bloco enviaram o mesmo idioma, vocabulário e instruções');
+                console.log('STT no Chrome: duas sessões do bloco usaram VERBATIM, mesmo idioma e vocabulário');
             }
             assert.equal(confirmed.insertion.inserted,inserted);
             assert.ok(confirmed.textRevision>previousRevision);
@@ -439,12 +618,15 @@ function liveFixture() {
         }
         assert.equal(await content('fixtureStt.isRecording'),true);
         await press();
-        const final=await status(id,'completed');
+        const final=await status(id,rejectLater?'error':'completed');
         assert.equal(final.insertion.inserted,!rejectLater);
         assert.equal(final.insertion.revision,final.textRevision);
         await waitFor('ACK final registrado no diagnóstico',async()=>(await readEditorDiagnostics(id))?.events.find(
             event=>event.stage==='editor-ack'&&event.revision===final.textRevision&&event.ackAccepted===true
-        ));
+        )).catch(async error=>{
+            const events=(await readEditorDiagnostics(id))?.events.filter(event=>event.scope==='editor');
+            throw Error(error.message+' (revisão '+final.textRevision+', eventos '+JSON.stringify(events)+')');
+        });
         if(rejectLater)await evaluate(page.session,'fixtureRejectInput.abort()');
         else assert.equal(await content('document.querySelector("#next-dictation").value'),'Antes '+final.text+'| depois');
     }
@@ -535,7 +717,7 @@ function liveFixture() {
     await waitFor('Opções carregadas', () => optionsEval('typeof toggleLiveSttTest === "function" && !!currentAgent'));
     await optionsEval('toggleLiveSttTest()');
     assert.equal(await optionsEval('liveMic'), null);
-    assert.match(await optionsEval('document.querySelector("#sttStatus").textContent'), /ditado em andamento/);
+    assert.match(await optionsEval('document.querySelector("#sttStatus").textContent'), /ditado em andamento|O microfone já está (?:em uso na aba|sendo usado por outro ditado)/);
     await waitFor('PCM', () => content('fixtureStt.liveCapture?.metrics?.forwardedBytes > 0'));
     await press();
     await status(activeDictation, 'completed');
@@ -714,15 +896,33 @@ function liveFixture() {
     for(const adaptive of [false,true]){
         await content('document.querySelector("#next-dictation").value = ""');
         const id=await startEditor('#next-dictation');
-        await content('fixtureStt.liveCapture.chunker.adaptive = '+adaptive);
+        await content(`(() => {
+            const capture=fixtureStt.liveCapture,handler=capture.node.port.onmessage;
+            capture.chunker.adaptive=${adaptive};
+            capture.node.port.onmessage=event=>{if(event.data?.type==='flushed')handler(event);};
+            const samples=new Int16Array(1600);
+            for(let i=0;i<samples.length;i++)samples[i]=5000*Math.sin(2*Math.PI*180*i/16000);
+            globalThis.fixtureLatencyFrame=new Uint8Array(samples.buffer);
+        })()`);
         await evaluate(await offscreen(),'globalThis.fixtureNoInterim=true;globalThis.fixtureNumbered=false');
         await call('Page.bringToFront',{},secondPage.session);
         await waitFor('origem oculta com AudioWorklet do microfone ativo',()=>content('document.visibilityState==="hidden"'));
+        // O WAV do microfone tem pausas e fecha cedo nos dois modos. Compare fala contínua em tempo real.
+        let closed=false;
+        for(let frame=0;frame<140&&!closed;frame++){
+            await sleep(100);
+            closed=await content(`(() => {
+                const capture=fixtureStt.liveCapture;
+                capture.chunker.push(fixtureLatencyFrame,true);
+                capture.metrics.capturedBytes=(capture.metrics.capturedBytes||0)+fixtureLatencyFrame.byteLength;
+                return capture.chunker.sequence===1&&!capture.chunker.chunk;
+            })()`);
+        }
+        assert.equal(closed,true,'primeiro bloco deve fechar com fala contínua');
         await waitFor('primeiro bloco contínuo confirmado',async()=> (await job(id)).insertion?.inserted===true &&
             (await job(id)).text==='Ditado de teste.',18000);
         const result=await waitFor('medição do bloco confirmado',async()=>{
-            const measurements=await evaluate(worker,'chrome.storage.session.get("liveSttDiagnosticsV1")');
-            return measurements.liveSttDiagnosticsV1?.jobs.find(item=>item.jobId===id)?.events.find(
+            return (await readEditorDiagnostics(id))?.events.find(
                 event=>event.stage==='inserted'&&event.whileRecording&&!event.provisional&&event.sequence===1);
         });
         latencies.push(result.editorReceivedMs+result.insertionDurationMs);
@@ -931,6 +1131,7 @@ function liveFixture() {
         })()`));
         assert.equal(rendered.text,result.text);
         assert.doesNotMatch(rendered.note,/Inserção não confirmada/);
+        sttJobId=id;
         console.log('STT '+mode+': card e campo confirmam a revisão final após render que restaurou o valor original');
     }
 
@@ -938,7 +1139,8 @@ function liveFixture() {
     await waitFor('PCM para o destino removido',()=>content('fixtureStt.liveCapture?.metrics?.forwardedBytes>0'));
     await content('document.querySelector("#next-dictation").remove()');
     await press();
-    const removedResult=await status(removed,'completed');
+    const removedResult=await status(removed,'error');
+    assert.equal(removedResult.insertion.inserted,false);
     assert.equal(removedResult.insertion.reason,'TARGET_REMOVED');
     assert.ok(removedResult.text);
 
@@ -953,12 +1155,15 @@ function liveFixture() {
     const lost=await waitFor('captura em aba descartável',()=>navigationEval('fixtureStt.isRecording&&fixtureStt.liveJobId'));
     await waitFor('PCM persistido antes da navegação',()=>navigationEval('fixtureStt.liveCapture?.metrics?.ackBytes>0'));
     await call('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/after-navigation'},navigated.session);
-    const lostResult=await status(lost,'completed');
+    const lostResult=await status(lost,'error');
+    assert.equal(lostResult.insertion.inserted,false);
     assert.equal(lostResult.originAvailable,false);
     assert.equal(lostResult.insertion.reason,'ORIGIN_LOST');
     assert.ok(lostResult.text);
     assert.equal(await evaluate(navigated.session,'document.querySelector("textarea").value'),'');
     await call('Target.closeTarget',{targetId:navigated.targetId});
+    await command('HUD_GLOBAL_COMMAND',{jobId:removed,action:'remove'},content);
+    await command('HUD_GLOBAL_COMMAND',{jobId:lost,action:'remove'},content);
     console.log('Remoção e navegação real preservam o texto no card sem redirecionar a inserção');
     await evaluate(worker, 'chrome.storage.local.set({api:{apiKeys:["fixture-local"]},sttVadDetector:"rms"})');
 
@@ -1042,7 +1247,7 @@ x.XSync(d,0); x.XCloseDisplay(d)
     assert.equal((await player(a)).currentTime, .6);
     await click(toggle, content);
     await status(a, 'paused');
-    await send(turnA, 'fixturePcm(12)');
+    await send(turnA, 'fixturePcm(20)');
     await click(toggle);
     await status(a, 'playing');
     console.log('HUD/pop-up: Resume sem PCM, fim do buffer, Pause e retomada sem outra síntese');
@@ -1057,7 +1262,7 @@ x.XSync(d,0); x.XCloseDisplay(d)
     await waitFor('volume individual e global', async () => (await player(a)).volume === .4 && (await state()).playback.volume === .5);
     assert.ok(Math.abs(await playback(`fixtureJobs.get(${JSON.stringify(a)}).player.gain.gain.value`) - .2) < 1e-6);
 
-    await click(card(b, 'playPause'));
+    await click(card(b, 'playPause'), content);
     await waitFor('turno B', async () => await turns() === turnA + 2);
     assert.equal((await job(a)).status, 'playing');
     await send(turnA + 1, 'fixturePcm(10)');
@@ -1098,42 +1303,42 @@ x.XSync(d,0); x.XCloseDisplay(d)
     await click(card(b, 'playPause'), content);
     await waitFor('nova síntese após Stop', async () => await turns() === turnA + 3);
     await send(turnA + 2, "{interactionStatus:'IDLE',turnComplete:true}");
-    // Empty results can fall back to the next existing model. Reject the next attempt explicitly.
-    await waitFor('fallback sem PCM', async () => await turns() === turnA + 4);
-    await playback("fixtureTurns.at(-1).message({error:{code:400,message:'Falha simulada no transporte Live'}})");
-    await status(b, 'error');
+    const emptyResult=await status(b, 'error');
+    assert.match(emptyResult.error,/não retornou áudio/);
+    assert.equal(await turns(),turnA+3,'sem outra chave, o TTS encerra sem trocar de modelo');
     assert.equal((await player(a)).playbackState, 'playing');
     console.log('Stop descarta somente o áudio do card, novo Play sintetiza e falha sem PCM fica visível');
 
     // A completed STT job narrates through the same player, keeping its transcript.
-    const transcript = (await job(sttJobId)).text;
-    await click(card(sttJobId, 'collapse'), content);
+    const reopened=await command('HUD_GLOBAL_REOPEN',{jobId:sttJobId},content);
+    const transcript=reopened.state.jobs.find(item=>item.jobId===sttJobId).text;
+    assert.ok(transcript);
     await click(card(sttJobId, 'playPause'), content);
-    await waitFor('turno da narração STT', async () => await turns() === turnA + 5);
-    await send(turnA + 4, 'fixturePcm(8)');
+    await waitFor('turno da narração STT', async () => await turns() === turnA + 4);
+    await send(turnA + 3, 'fixturePcm(8)');
     await status(sttJobId, 'playing', true);
-    await status(a, 'paused');
+    await status(a, 'playing');
     await click(card(sttJobId, 'playPause'), content);
     await status(sttJobId, 'paused', true);
     await click(card(sttJobId, 'stop'), content);
     await status(sttJobId, 'cancelled', true);
     assert.equal((await job(sttJobId)).text, transcript);
-    assert.equal((await job(a)).status, 'paused');
-    console.log('Card STT: Play/Pause/Stop no próprio áudio, com transcrição preservada');
+    assert.equal((await job(a)).status, 'playing');
+    console.log('Card STT: Play/Pause/Stop no próprio áudio, com transcrição preservada; outra origem continua reproduzindo');
     await click(card(b, 'playPause'), content);
-    await waitFor('última narração', async () => await turns() === turnA + 6);
-    await send(turnA + 5, "{...fixturePcm(.5),interactionStatus:'IDLE',turnComplete:true}");
+    await waitFor('última narração', async () => await turns() === turnA + 5);
+    await send(turnA + 4, "{...fixturePcm(.5),interactionStatus:'IDLE',turnComplete:true}");
     await status(b, 'completed');
     assert.equal((await job(a)).status, 'paused');
     console.log('Fim natural mantém as outras narrações pausadas');
 
-    if(process.env.FALAMERMO_HEADED)popup=await target(base+'popup.html');
+    popup=await target(base+'popup.html');
     await testPanic(secondContent);
     await testTtsVoices();
 
     async function testTtsVoices(){
         await waitFor('documento anterior encerrado',async()=>!await locate(base+'offscreen.html'));
-        await waitFor('agentes das Opções carregados',()=>optionsEval('!!currentAgent'));
+        await waitFor('agentes das Opções carregados',()=>optionsEval('typeof currentAgent !== "undefined" && !!currentAgent'));
         const custom = await optionsEval(`(() => {
             const agent=structuredClone(getAgent('narrator'));
             agent.metadata={...agent.metadata,id:'audit-voice',name:'Voz de teste',isBuiltIn:false};
@@ -1143,17 +1348,18 @@ x.XSync(d,0); x.XCloseDisplay(d)
         })()`);
         const original=(await evaluate(worker,'chrome.storage.local.get("agents")')).agents;
         await evaluate(worker,'chrome.storage.local.set('+JSON.stringify({agents:{...original,customAgents:[...original.customAgents,custom]}})+')');
-        const hudAgent='.fm-global-agent-row select';
-        const selectAgent = (view,selector,id) => view(`(() => {
-            const select=(globalThis.fixtureHud||document).querySelector(${JSON.stringify(selector)});
-            select.value=${JSON.stringify(id)};
-            select.dispatchEvent(new Event('change',{bubbles:true}));
-        })()`);
-        await waitFor('agente personalizado no HUD',()=>content(`!!fixtureHud.querySelector('${hudAgent} option[value="audit-voice"]')`));
-        await selectAgent(content,hudAgent,'audit-voice');
+        const editAgent = id => optionsEval(`selectAgent(${JSON.stringify(id)})`);
+        const setDefault = async () => {
+            await click('[data-lab=save]',optionsEval);
+            await click('#makeDefault',optionsEval);
+        };
+        await click('#workspace-tab-agents',optionsEval);
+        await waitFor('agente personalizado nas Opções',()=>optionsEval(`allAgents().some(agent=>agent.metadata.id==="audit-voice")`));
+        await editAgent('audit-voice');
+        await setDefault();
         await waitFor('agente do HUD sincronizado',async()=>await content('fixtureActiveAgent()')==='audit-voice'&&
-            await popupEval('document.querySelector("#agent").value')==='audit-voice');
-        assert.match(await popupEval('document.querySelector("#agent").selectedOptions[0].textContent'),/Kore$/);
+            await optionsEval('document.querySelector(".agent-carousel-card[aria-pressed=true]").dataset.agentId')==='audit-voice');
+        assert.equal(await optionsEval('document.querySelector("#liveVoice").value'),'Kore');
         await call('Page.bringToFront',{},page.session);
         const text='Seleção para auditar a voz do HUD.';
         await content(`(() => {
@@ -1173,11 +1379,10 @@ x.XSync(d,0); x.XCloseDisplay(d)
         assert.equal(await wireVoice(0),'Kore');
         await audioEval('fixtureTurns[0].receive(fixturePcm(30))');
         await status(reading.jobId,'playing');
-        await act(reading.jobId,'maximize');
-        const task=await waitFor('janela individual',()=>locate(base+'task.html?jobId='+reading.jobId));
-        const taskSession=await attach(task.targetId);
-        const taskEval=expression=>evaluate(taskSession,expression);
-        await waitFor('card na janela individual',()=>taskEval(`document.querySelectorAll('.fm-global-card').length===1`));
+        await click(card(reading.jobId,'maximize'),content);
+        const taskRoot='document.querySelector("#ext-tts-stt-task-host")?.shadowRoot';
+        const taskEval=expression=>content(expression.replace('globalThis.fixtureHud',taskRoot));
+        await waitFor('card na tarefa flutuante',()=>content(`!!(${taskRoot})?.querySelector('[data-task-id="${reading.jobId}"] .fm-global-card')`));
         await volume(`[data-job-id="${reading.jobId}"] [data-card-control="volume"]`,'.35',taskEval);
         await volume('[data-control="playbackRate"]','1.4',popupEval);
         const adjusted=async()=>{
@@ -1185,31 +1390,31 @@ x.XSync(d,0); x.XCloseDisplay(d)
             return progress.volume===.35&&progress.playbackRate===1.4;
         };
         await waitFor('volume e velocidade do card',adjusted);
-        await selectAgent(popupEval,'#agent','translator');
-        await waitFor('agente do popup sincronizado no HUD',async()=>await content('fixtureActiveAgent()')==='translator'&&
-            await content(`fixtureHud.querySelector('${hudAgent}').value`)==='translator');
+        await editAgent('translator');
+        await setDefault();
+        await waitFor('agente das Opções sincronizado no HUD',async()=>await content('fixtureActiveAgent()')==='translator');
         await click(card(reading.jobId,'playPause'),taskEval);
         const paused=await status(reading.jobId,'paused');
         assert.equal(await adjusted(),true,'trocar agente não redefine controles da narração aberta');
-        await waitFor('pausa vista no popup',()=>popupEval(`document.querySelector(${JSON.stringify(card(reading.jobId,'playPause'))}).title==='Retomar esta tarefa'`));
-        await click(card(reading.jobId,'playPause'),popupEval);
+        await waitFor('pausa vista no popup',()=>popupEval(`document.querySelector('[data-action=toggle]').title==='Retomar narração pausada'`));
+        await click(toggle,popupEval);
         const resumed=await status(reading.jobId,'playing');
         assert.ok(resumed.progress.currentTime>=paused.progress.currentTime);
         assert.equal(await audioEval('fixtureTurns.length'),1);
-        const fromPopup=await create('Narração da voz escolhida no popup.');
+        const fromPopup=await create('Narração com a voz do agente ativo.');
         await act(fromPopup,'play');
-        assert.equal(await waitFor('setup da voz do popup',()=>wireVoice(1)),'Charon');
+        assert.equal(await waitFor('setup da voz do agente ativo',()=>wireVoice(1)),'Charon');
         await audioEval("fixtureTurns[1].receive({...fixturePcm(.25),turnComplete:true,interactionStatus:'IDLE'})");
         await status(fromPopup,'completed');
-        await status(reading.jobId,'paused');
+        await status(reading.jobId,'playing');
         await click(card(reading.jobId,'stop'),taskEval);
         await status(reading.jobId,'cancelled');
         assert.equal((await job(reading.jobId)).text,text);
-        await call('Target.closeTarget',{targetId:task.targetId});
+        await click(`[data-task-id="${reading.jobId}"] .fm-task-close`,taskEval);
         await waitFor('cache e documento liberados após a última narração',async()=>!await locate(base+'offscreen.html'));
 
-        await selectAgent(optionsEval,'#agentSelect','audit-voice');
-        await click('[data-open-mode="tts"]',optionsEval);
+        await click('#workspace-tab-agents',optionsEval);
+        await editAgent('audit-voice');
         await optionsEval(`(() => {
             const voice=document.querySelector('#liveVoice');
             voice.value='Zephyr';
@@ -1220,7 +1425,8 @@ x.XSync(d,0); x.XCloseDisplay(d)
             const agent=agents.customAgents.find(item=>item.metadata.id==='audit-voice');
             return agent.live.voiceName==='Zephyr'&&agent.voice.preferredVoice==='Zephyr';
         })`));
-        await waitFor('voz das Opções refletida no popup',()=>popupEval('document.querySelector("#agent").selectedOptions[0]?.textContent.endsWith("Zephyr")'));
+        await waitFor('voz salva refletida nas Opções',()=>optionsEval('document.querySelector("#liveVoice").value==="Zephyr"'));
+        await click('[data-lab=tts]',optionsEval);
         await click('#liveTest',optionsEval);
         const previewDoc=await offscreen();
         const setup=await waitFor('setup da prévia das Opções',()=>evaluate(previewDoc,'fixtureTurns.at(-1)?.fixtureSetup'));
@@ -1228,7 +1434,7 @@ x.XSync(d,0); x.XCloseDisplay(d)
         await click('#liveStop',optionsEval);
         await waitFor('prévia parada',()=>optionsEval('livePreview===null'));
         await evaluate(worker,'chrome.storage.local.set('+JSON.stringify({agents:original})+')');
-        console.log('TTS no Chrome: voz efetiva do HUD, popup e Opções; volume, velocidade, Pause e Resume sincronizados com a janela individual');
+        console.log('TTS no Chrome: voz efetiva do HUD, popup e Opções; volume, velocidade, Pause e Resume sincronizados com a tarefa flutuante');
     }
 
     async function testPanic(secondContent){
@@ -1281,13 +1487,14 @@ x.XSync(d,0); x.XCloseDisplay(d)
         const historyBefore=await evaluate(worker,'chrome.storage.local.get("history").then(result=>result.history)');
         await content('chrome.runtime.sendMessage({type:"HUD_GLOBAL_UI_SET",payload:{scope:"tab",visible:true,minimized:true}})');
         const panic='[data-action="panic"]';
-        assert.equal(await content(`fixtureHud.querySelector('${panic}').title`),'Parar todas as operações');
-        assert.equal(await content(`fixtureHud.querySelector('${panic}').getBoundingClientRect().height>0`),true);
+        assert.equal(await content(`fixtureHud.querySelector('${panic}')`),null);
+        assert.equal(await popupEval(`document.querySelector('${panic}').title`),'Parar todas as operações');
         assert.equal(await popupEval(`document.querySelector('${panic}').getBoundingClientRect().height>0`),true);
         const previousTurns=await turns();
         await evaluate(audio,'globalThis.fixtureHoldPanic=true;globalThis.fixturePanicContexts=[...fixtureJobs.values()].map(job=>job.player.ctx)');
-        await Promise.all([click(panic,content),click(panic,popupEval)]);
-        await waitFor('encerramento visível no HUD minimizado',()=>content(`fixtureHud.querySelector('${panic}').getAttribute('aria-busy')==='true'`));
+        await click(panic,popupEval);
+        await waitFor('encerramento visível no popup',()=>popupEval(`document.querySelector('${panic}').getAttribute('aria-busy')==='true'`));
+        await content('void chrome.runtime.sendMessage({type:"HUD_GLOBAL_PANIC"});true');
         await waitFor('offscreen confirmou limpeza',()=>evaluate(audio,'typeof fixtureReleasePanic==="function"'));
         assert.equal(await evaluate(audio,'fixturePanicContexts.every(context=>context.state==="closed")'),true);
         assert.equal(await evaluate(audio,'fixtureSockets.every(socket=>socket.readyState===3)'),true);
@@ -1328,6 +1535,34 @@ x.XSync(d,0); x.XCloseDisplay(d)
         await status(optionsCapture,'cancelled');
         assert.equal(await optionsEval('fixtureOptionsTrack.readyState'),'ended');
         console.log('Parar tudo: HUD minimizado e popup, gravação e processamento STT, agente, três estados TTS, PCM, histórico e novas operações');
+        await evaluate(worker,'chrome.storage.local.set({storageTtsCacheMiB:1})');
+        const limited=await create('Limite PCM de teste');
+        await act(limited,'play');
+        const limitedAudio=await offscreen();
+        await waitFor('turno de síntese com limite configurável',()=>evaluate(limitedAudio,'fixtureTurns.length>0'));
+        const measured=await optionsEval('chrome.runtime.sendMessage({type:"STORAGE_OVERVIEW_RUNTIME"}).then(r=>r.audio)');
+        assert.equal(measured.maxBytes,1024*1024);
+        await evaluate(limitedAudio,'fixtureTurns.at(-1).receive(fixturePcm(20))');
+        const limitedJob=await status(limited,'error');
+        assert.match(limitedJob.error,/1 MiB/);
+        await evaluate(worker,'chrome.storage.local.remove("storageTtsCacheMiB")');
+        console.log('PASS limite PCM do TTS configurável atingido sem pré-alocação');
+        const marker='falamermo.panicBarrier.v1';
+        const orphan=await create('Narração órfã do teste');
+        await act(orphan,'play');
+        const orphanAudio=await offscreen();
+        await waitFor('socket órfão aberto',()=>evaluate(orphanAudio,'fixtureSockets.some(s=>s.readyState===1)'));
+        // Simulate the durable point after recording Stop intent and before
+        // updating the registry. Keep the offscreen document and its socket alive.
+        await evaluate(worker,'chrome.storage.session.remove(GlobalJobs.STORAGE_KEY).then(()=>chrome.storage.session.set({'+JSON.stringify(marker)+':{at:Date.now(),pending:true}}))');
+        await call('ServiceWorker.enable',{},options.session);
+        await call('ServiceWorker.stopAllWorkers',{},options.session);
+        await content('chrome.runtime.sendMessage({type:"HUD_GLOBAL_GET"})');
+        const restarted=await attach((await waitFor('worker reiniciado',()=>locate(base+'background.js'))).targetId);
+        await waitFor('documento órfão fechado após reinício',async()=>!await locate(base+'offscreen.html'),12000);
+        await waitFor('barreira persistente concluída',()=>evaluate(restarted,'chrome.storage.session.get('+JSON.stringify(marker)+').then(r=>r['+JSON.stringify(marker)+']?.pending===false)'));
+        console.log('PASS parada retomada após reinício do worker com WebSocket órfão e registro vazio');
+
     }
 })().catch(error => {
     console.error(error.stack || error);

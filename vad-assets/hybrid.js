@@ -139,15 +139,15 @@ class HybridDecision {
 }
 
 class SileroCapture {
-  constructor(ort, session) {
+  constructor(ort, session, { acoustic = true } = {}) {
     this.ort = ort;
     this.session = session;
     this.state = new ort.Tensor('float32', new Float32Array(256), [2, 1, 128]);
     this.rate = new ort.Tensor('int64', BigInt64Array.from([16000n]), []);
     this.input = new Float32Array(FRAME_SAMPLES + CONTEXT_SAMPLES);
     this.pending = 0;
-    this.features = new AcousticFeatures();
-    this.hybrid = new HybridDecision();
+    this.features = acoustic ? new AcousticFeatures() : null;
+    this.hybrid = acoustic ? new HybridDecision() : null;
     this.finished = false;
   }
 
@@ -194,10 +194,10 @@ class SileroCapture {
     this.state = output.stateN;
     const probability = output.output.data[0];
     output.output.dispose();
-    const acoustic = this.features.measure(this.input.subarray(CONTEXT_SAMPLES), count);
+    const acoustic = this.features?.measure(this.input.subarray(CONTEXT_SAMPLES), count);
     this.input.copyWithin(0, FRAME_SAMPLES);
     this.pending = 0;
-    return { count, probability, ...acoustic, hybrid: this.hybrid.push(probability, acoustic) };
+    return acoustic ? { count, probability, ...acoustic, hybrid: this.hybrid.push(probability, acoustic) } : { count, probability };
   }
 }
 

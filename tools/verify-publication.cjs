@@ -5,11 +5,12 @@ const cp = require('node:child_process');
 const root = path.resolve(__dirname, '..');
 const PUBLIC_VERSION = '1.0.9';
 const runtimeFiles = [
+    'diagnostics-trace-background.js', 'diagnostics-trace-controls.js', 'diagnostics-trace-export.js', 'diagnostics-trace-hooks.js', 'diagnostics-trace-producer.js', 'diagnostics-trace-schema.js', 'diagnostics-trace-store.js', 'diagnostics-trace-view.js', 'falamermo-animation-adapter.js', 'falamermo-animations.js',
     'diagnostics-runtime.js', 'diagnostics-background.js', 'diagnostics.html', 'diagnostics.css', 'diagnostics.js',
     'manifest.json', 'background.js', 'content.js', 'content.css',
-    'popup.html', 'popup.js', 'options.html', 'options.js', 'task.html', 'task.js',
+    'agent-icons.js', 'popup.html', 'popup.css', 'popup-controls.js', 'popup-shortcuts.js', 'popup.js', 'options.html', 'options.js', 'options-glass.css', 'options-lab.js', 'options-activity.js', 'task.html', 'task.js',
     'offscreen.html', 'offscreen.js', 'lens-permission.html', 'lens-permission.js',
-    'tts-config.js', 'tts-adaptive.js', 'live-config.js', 'live-session-manager.js',
+    'tts-config.js', 'tts-adaptive.js', 'live-config.js', 'live-session-manager.js', 'lens-live.js', 'selection-interpretation.js', 'page-interpretation.js', 'page-snapshot.js',
     'live-tts-diagnostics.js', 'live-stt-diagnostics.js', 'mic-capture-worklet.js', 'pcm-player-worklet.js',
     'global-jobs.js', 'global-hud.js', 'task-archive.js', 'dictation-runtime.js', 'stt-realtime.js', 'stt-scheduler.js',
     'stt-vad-client.js', 'stt-vad-host.js', 'stt-vad-worker.js',
@@ -21,7 +22,7 @@ function publicFiles() {
     return [...runtimeFiles, 'README.md', 'DIAGNOSTICS.md', '.gitignore', 'docs/RELEASE-v1.0.0.md', 'docs/RELEASE-v1.0.1.md', 'docs/RELEASE-v1.0.2.md', 'docs/RELEASE-v1.0.3.md', 'docs/RELEASE-v1.0.4.md', 'docs/RELEASE-v1.0.5.md', 'docs/RELEASE-v1.0.6.md', 'docs/RELEASE-v1.0.7.md', 'docs/RELEASE-v1.0.8.md', 'docs/RELEASE-v1.0.9.md',
         'tools/verify-publication.cjs', 'tools/package-release.cjs',
         ...fs.readdirSync(path.join(root, 'tests')).filter(name =>
-            name.endsWith('.test.cjs') || ['hud-border-states-chrome.cjs', 'hud-conflict-chrome.cjs', 'hud-interactions-chrome.cjs', 'hud-refinements-chrome.cjs', 'hud-rail-border-chrome.cjs', 'hud-adjustments-chrome.cjs', 'hud-transparency-chrome.cjs', 'hud-windows-chrome.cjs', 'hud-homologation-chrome.cjs', 'hud-glass-chrome.cjs', 'task-float-chrome.cjs', 'task-float-stt-chrome.cjs', 'task-float-drag-chrome.cjs', 'hud-audio-chrome-cases.cjs', 'diagnostics-chrome.cjs', 'pwa-hud-chrome.cjs', 'runtime-audit-chrome.cjs', 'stt-persistence-performance.cjs', 'translation-hud-chrome.cjs', 'selection-chrome.cjs', 'stt-editors-chrome.cjs', 'stt-editors-browser.html', 'stt-continuous-browser.html', 'load-background.cjs', 'stt-audio-fixture.cjs', 'controls-chrome.cjs', 'stt-vad-chrome-cases.cjs', 'vad-go-sintetico.pcm', 'vad-oh-sintetico.pcm', 'audio-controls-browser.html', 'audio-controls-browser.js', 'stt-native-browser.html', 'AUDIO-CONTROLS.md'].includes(name)).map(name => 'tests/' + name)].sort();
+            name.endsWith('.test.cjs') || ['options-glass-chrome.cjs', 'options-controls-inventory.json', 'hud-border-states-chrome.cjs', 'hud-conflict-chrome.cjs', 'hud-interactions-chrome.cjs', 'hud-refinements-chrome.cjs', 'hud-rail-border-chrome.cjs', 'hud-adjustments-chrome.cjs', 'hud-transparency-chrome.cjs', 'hud-windows-chrome.cjs', 'hud-homologation-chrome.cjs', 'hud-glass-chrome.cjs', 'task-float-chrome.cjs', 'task-float-stt-chrome.cjs', 'task-float-drag-chrome.cjs', 'hud-audio-chrome-cases.cjs', 'diagnostics-chrome.cjs', 'pwa-hud-chrome.cjs', 'runtime-audit-chrome.cjs', 'stt-persistence-performance.cjs', 'translation-hud-chrome.cjs', 'selection-chrome.cjs', 'interpretation-chrome-cases.cjs', 'stt-editors-chrome.cjs', 'stt-react-fixture.cjs', 'stt-editors-browser.html', 'stt-continuous-browser.html', 'load-background.cjs', 'stt-audio-fixture.cjs', 'controls-chrome.cjs', 'funcional-08-chrome.cjs', 'global-pause-chrome.cjs', 'glass-stability-chrome.cjs', 'stt-recovery-storage-chrome.cjs', 'stt-ghost-chrome-cases.cjs', 'stt-websocket-transport-chrome.cjs', 'stt-finalization-chrome.cjs', 'stt-integrity-chrome.cjs', 'stt-queue-integrity-chrome.cjs', 'stt-audio-ack-chrome.cjs', 'stt-pcm-notice-chrome.cjs', 'hud-quick-chrome.cjs', 'popup-glass-chrome-cases.cjs', 'stt-vad-chrome-cases.cjs', 'stt-latency-chrome-cases.cjs', 'vad-go-sintetico.pcm', 'vad-oh-sintetico.pcm', 'audio-controls-browser.html', 'audio-controls-browser.js', 'stt-native-browser.html', 'AUDIO-CONTROLS.md'].includes(name)).map(name => 'tests/' + name)].sort();
 }
 const secretRules = [
     ['Google API key', /AIza[0-9A-Za-z_-]{35}/g],

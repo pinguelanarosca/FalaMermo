@@ -5,8 +5,9 @@ const root=path.resolve(__dirname,'..'),modules=process.env.PROSEMIRROR_DIR;
 if(!modules)throw Error('Defina PROSEMIRROR_DIR para node_modules com prosemirror-model/state/view/transform e orderedmap.');
 const allowed=new Set(['prosemirror-model','prosemirror-state','prosemirror-view','prosemirror-transform','orderedmap']);
 const server=http.createServer((req,res)=>{
- let file=req.url==='/'?path.join(__dirname,process.argv.includes('--continuous')?'stt-continuous-browser.html':'stt-editors-browser.html'):req.url==='/dictation-runtime.js'?path.join(root,'dictation-runtime.js'):null;
+ let file=new URL(req.url,'http://localhost').pathname==='/'?path.join(__dirname,process.argv.includes('--continuous')?'stt-continuous-browser.html':'stt-editors-browser.html'):req.url==='/dictation-runtime.js'?path.join(root,'dictation-runtime.js'):null;
  const match=/^\/modules\/([^/]+)\/dist\/index.js$/.exec(req.url);if(match&&allowed.has(match[1]))file=path.join(modules,match[1],'dist/index.js');
+ if(req.url==='/react-fixture.js'&&process.env.STT_REACT_BUNDLE)file=process.env.STT_REACT_BUNDLE;
  if(!file||!fs.existsSync(file)){res.writeHead(404);res.end();return;}
  res.setHeader('Content-Type',file.endsWith('.html')?'text/html; charset=utf-8':'application/javascript');res.setHeader('Cache-Control','no-store');res.end(fs.readFileSync(file));
 });
@@ -22,7 +23,7 @@ async function main(){
  chrome.stdio[4].on('data',data=>{buffer+=data;let at;while((at=buffer.indexOf('\0'))>=0){const msg=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);const p=pending.get(msg.id);if(p){pending.delete(msg.id);clearTimeout(p.timer);msg.error?p.reject(Error(JSON.stringify(msg.error))):p.resolve(msg.result);}}});
  try{
   console.log(JSON.stringify({chrome:(await call('Browser.getVersion')).product,versions:Object.fromEntries([...allowed].map(name=>[name,JSON.parse(fs.readFileSync(path.join(modules,name,'package.json'))).version])),artifacts:dir}));
-  const {targetId}=await call('Target.createTarget',{url});const {sessionId}=await call('Target.attachToTarget',{targetId,flatten:true});
+  const {targetId}=await call('Target.createTarget',{url:process.env.STT_REACT_BUNDLE?url+'/?react':url});const {sessionId}=await call('Target.attachToTarget',{targetId,flatten:true});
   async function evaluate(expression){const r=await call('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true},sessionId);if(r.exceptionDetails)throw Error(r.exceptionDetails.text);return r.result.value;}
   for(let i=0;i<100;i++){if(await evaluate('!!document.querySelector("#run")?.onclick'))break;await new Promise(r=>setTimeout(r,50));}
   await evaluate('document.querySelector("#run").click()');let result;

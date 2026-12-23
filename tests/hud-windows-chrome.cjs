@@ -71,7 +71,7 @@ function pass(label){checks.push(label);console.log('PASS '+label);}
   await focus(v);let popupTarget;
   if(process.env.FALAMERMO_HEADED){await evaluate(worker,'chrome.action.openPopup()');popupTarget=await until('popup nativo',async()=>(await call('Target.getTargets')).targetInfos.find(t=>t.url===base+'popup.html'));}
   else{const t=await call('Target.createTarget',{url:base+'popup.html'});popupTarget={targetId:t.targetId};}
-  const session=await attach(popupTarget.targetId);await until('slider no popup',()=>evaluate(session,'!!document.querySelector("#hud-transparency")&&!!document.querySelector("#agent option")'));return{session,targetId:popupTarget.targetId};
+  const session=await attach(popupTarget.targetId);await until('sliders no popup',()=>evaluate(session,'typeof document.querySelector("#hud-transparency")?.oninput==="function"&&typeof document.querySelector("#hud-content-transparency")?.oninput==="function"'));return{session,targetId:popupTarget.targetId};
  };
  const popup=await openPopup(b);assert.equal(await evaluate(popup.session,'document.querySelector("#hud-transparency").value'),'50');
  const baseline={a:await appearance(a),b:await appearance(b)};
@@ -91,18 +91,19 @@ function pass(label){checks.push(label);console.log('PASS '+label);}
  assert.equal((await color(b)).panel,materialBefore.panel);assert.equal((await color(b)).blur,materialBefore.blur);
  pass('segundo slider altera somente superfícies funcionais, em ambas as janelas, sem mudar blur');
  const beforePopupA=await appearance(a),beforePopupC=await appearance(peer),beforePopupB=await appearance(b);
- await evaluate(popup.session,'document.querySelector(".fm-global-toolbar button:nth-child(2)").click()');await until('Popup altera só a aba de origem',async()=>(await appearance(b)).visible!==beforePopupB.visible);assert.deepEqual(await appearance(a),beforePopupA);assert.deepEqual(await appearance(peer),beforePopupC);
- await evaluate(popup.session,'document.querySelector(".fm-global-toolbar button:nth-child(2)").click()');await until('Popup restaura só a aba de origem',async()=>(await appearance(b)).visible===beforePopupB.visible);
+ await evaluate(popup.session,'document.querySelector("#popup-tools [aria-pressed]").click()');await until('Popup altera só a aba de origem',async()=>(await appearance(b)).visible!==beforePopupB.visible);assert.deepEqual(await appearance(a),beforePopupA);assert.deepEqual(await appearance(peer),beforePopupC);
+ await evaluate(popup.session,'document.querySelector("#popup-tools [aria-pressed]").click()');await until('Popup restaura só a aba de origem',async()=>(await appearance(b)).visible===beforePopupB.visible);
  pass('mostrar/ocultar no Popup está vinculado à aba da janela de abertura');
  const popupShot=await call('Page.captureScreenshot',{format:'png'},popup.session);fs.writeFileSync(path.join(out,'popup-transparencia.png'),Buffer.from(popupShot.data,'base64'));
  assert.deepEqual(await appearance(a),baseline.a);assert.deepEqual(await appearance(b),baseline.b);for(const v of [a,b])assert.equal(await content(v,'fixtureOriginalHud===fixtureHudController.container'),true);
  const manual=await evaluate(popup.session,'chrome.runtime.sendMessage({type:"HUD_GLOBAL_CREATE"})');assert.equal(manual.success,true);assert.deepEqual(await appearance(peer),beforePopupC,'criar tarefa não abre HUD alheio');const jobId=manual.state.activeTaskId;await evaluate(popup.session,'chrome.runtime.sendMessage('+JSON.stringify({type:'HUD_GLOBAL_COMMAND',payload:{jobId,action:'edit',text:'Tarefa global preservada entre janelas.',expectedText:''}})+')');
  const windowsBeforeTask=await evaluate(worker,'chrome.windows.getAll().then(w=>w.length)'),taskPresentation=await appearance(b);
- await evaluate(popup.session,'document.querySelector('+JSON.stringify('[data-job-id="'+jobId+'"] [data-action=maximize]')+').click()');
- await until('Popup abre tarefa dentro da aba vinculada',()=>content(b,'!!document.querySelector("#ext-tts-stt-task-host")?.shadowRoot.querySelector(".fm-task-float")'));
+ assert.equal(await evaluate(popup.session,'document.querySelector("[data-job-id]")'),null);
+ assert.equal((await evaluate(popup.session,'chrome.runtime.sendMessage('+JSON.stringify({type:'HUD_GLOBAL_COMMAND',payload:{jobId,action:'maximize'}})+')')).success,true);
+ await until('comando da tarefa mantém a aba vinculada',()=>content(b,'!!document.querySelector("#ext-tts-stt-task-host")?.shadowRoot.querySelector(".fm-task-float")'));
  assert.equal(await content(a,'!!document.querySelector("#ext-tts-stt-task-host")?.shadowRoot.querySelector(".fm-task-float")'),false);assert.deepEqual(await appearance(b),taskPresentation);assert.equal(await evaluate(worker,'chrome.windows.getAll().then(w=>w.length)'),windowsBeforeTask);
  await content(b,'document.querySelector("#ext-tts-stt-task-host").shadowRoot.querySelector(".fm-task-close").click()');await until('fecha apresentação sem parar tarefa nem alterar HUD',()=>content(b,'!document.querySelector("#ext-tts-stt-task-host").shadowRoot.querySelector(".fm-task-float")'));assert.deepEqual(await appearance(b),taskPresentation);
- pass('↗ no Popup abre na aba da janela correta, sem janela Chrome extra ou mudança do HUD');
+ pass('comando de abrir tarefa usa a aba da janela correta, sem janela Chrome extra ou mudança do HUD');
  await focus(a);try{await call('Target.closeTarget',{targetId:popup.targetId});}catch(error){if(!/No target with given id/.test(error.message))throw error;}await until('popup fechado ao mudar foco',async()=>!(await call('Target.getTargets')).targetInfos.some(t=>t.targetId===popup.targetId));
  const reopened=await openPopup(b);assert.equal(await evaluate(reopened.session,'document.querySelector("#hud-transparency").value'),'100');assert.equal(await evaluate(reopened.session,'document.querySelector("#hud-content-transparency").value'),'0');await focus(b);try{await call('Target.closeTarget',{targetId:reopened.targetId});}catch(error){if(!/No target with given id/.test(error.message))throw error;}await until('segunda saída do popup',async()=>!(await call('Target.getTargets')).targetInfos.some(t=>t.targetId===reopened.targetId));
  pass('slider nativo altera fundos estruturais ao vivo, preserva cards/blur/instâncias e restaura valor ao reabrir Popup');
@@ -123,7 +124,7 @@ function pass(label){checks.push(label);console.log('PASS '+label);}
  await until('tamanho global persiste após reiniciar Chrome',()=>content(c,'fixtureHudController.hudSize?.width==='+savedDimensions.width+'&&fixtureHudController.hudSize?.height==='+savedDimensions.height));
  assert.deepEqual(await evaluate(worker,'chrome.storage.local.get("hudSize").then(s=>s.hudSize)'),savedDimensions);
  pass('dimensões globais restauradas em HUD novo após reinício real do Chrome');
- pass('preferência persiste após encerrar e reiniciar o processo Chrome com o mesmo perfil');
+ pass('estrutura e elementos do HUD persistem após reiniciar o Chrome com o mesmo perfil');
  fs.writeFileSync(path.join(out,'results.json'),JSON.stringify({version,windows:[a,b],checks},null,2));console.log('Artefatos: '+out);
  }finally{server.close();if(chrome){const exit=chrome.exitCode===null?new Promise(r=>chrome.once('exit',r)):Promise.resolve();try{await call('Browser.close');}catch{chrome.kill();}await exit;}for(const p of pending.values()){clearTimeout(p.timer);p.reject(Error('encerrado'));}fs.rmSync(path.join(out,'profile'),{recursive:true,force:true});}
 })().catch(error=>{console.error(error.stack||error);console.error('Artefatos: '+out);process.exitCode=1;});

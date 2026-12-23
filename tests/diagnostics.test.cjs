@@ -1,6 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const core=require('../diagnostics-runtime.js'),{AudioQueue}=require('../dictation-runtime.js'),{CapturePipeline}=require('../stt-realtime.js');
+const {audioAck}=require('./stt-audio-fixture.cjs');
 const jobId='a1234567-1234-1234-1234-123456789abc',sessionId='live-1791482000000-abc';
 const event=(extra={})=>({component:'stt',category:'capture',stage:'packet-created',jobId,...extra});
 test('ordem global e identidade/relógio de origem são preservados na correlação',()=>{
@@ -59,8 +60,8 @@ test('adapters existentes usam lotes sem IPC nem escrita por pacote; descarte é
 test('instrumentação conserva PCM, ordem e comportamento da fila real de captura',async()=>{
  const previous=globalThis.FalaDiagnostics;
  try{for(const mode of ['off','normal','forensic']){
-  globalThis.FalaDiagnostics=core.create({settings:{mode}});const sent=[],metrics={};const q=new AudioQueue({metrics,send:async payload=>{sent.push([...payload.pcm]);return{success:true};}});
-  const pipeline=new CapturePipeline({jobId,realtime:true,continuous:true,submitAudioChunk:packet=>q.push({jobId,pcm:packet.pcm,chunk:packet.chunk},packet.pcm.length)});
+  globalThis.FalaDiagnostics=core.create({settings:{mode}});const sent=[],metrics={};const q=new AudioQueue({metrics,send:async payload=>{sent.push([...payload.pcm]);return audioAck(payload,payload.pcm.length);}});
+  const pipeline=new CapturePipeline({jobId,realtime:true,continuous:true,submitAudioChunk:packet=>q.push({...packet,jobId},packet.pcm.length)});
   const expected=[];for(let n=0;n<20;n++){const pcm=Uint8Array.from({length:3200},(_,i)=>(i+n)%251);expected.push(...pcm);pipeline.push(pcm,true);}
   pipeline.finish();await q.drain();q.close();assert.deepEqual(sent.flat(),expected);assert.equal(metrics.pendingChunks,0);globalThis.FalaDiagnostics.flush();if(mode!=='off')assert.ok(globalThis.FalaDiagnostics.snapshot().retained>0);
  }}finally{globalThis.FalaDiagnostics=previous;}
@@ -76,6 +77,17 @@ test('agregados e spans não retêm referências a payloads de áudio ou conteú
 test('reinjeção do script não cria outro coletor nem timers duplicados',()=>{
  let timers=0;const c=vm.createContext({performance,document:{},location:{pathname:'/options.html',protocol:'chrome-extension:'},setInterval(){timers++;return 0;},chrome:{runtime:{getManifest(){return{};}},storage:{local:{async get(){return{};}},onChanged:{addListener(){}}}},addEventListener(){}}),source=fs.readFileSync(require.resolve('../diagnostics-runtime.js'),'utf8');vm.runInContext(source,c);const first=c.FalaDiagnostics;vm.runInContext(source,c);assert.equal(c.FalaDiagnostics,first);assert.equal(timers,1);
 });
+test('detach é idempotente após desaparecimento ou invalidação das APIs Chrome',async()=>{
+ for(const mode of ['missing','throws']){
+  let invalid=false,cleared=0,sends=0,messageRemovals=0;const removed=[];
+  const storage={local:{async get(){return{};}},get onChanged(){if(invalid&&mode==='throws')throw Error('Extension context invalidated.');return{addListener(){},removeListener(){}};}};
+  const root={chrome:{storage,runtime:{getURL:()=>'',onMessage:{addListener(){},removeListener(){messageRemovals++;}},async sendMessage(){sends++;throw Error('Extension context invalidated.');}}},setInterval(){return 7;},clearInterval(id){assert.equal(id,7);cleared++;},addEventListener(){},removeEventListener(name){removed.push(name);}};
+  const diagnostics=core.create({context:'content'});diagnostics.install(root);await diagnostics.ready;
+  diagnostics.event(event());invalid=true;if(mode==='missing')delete root.chrome.storage;
+  await assert.doesNotReject(diagnostics.send());diagnostics.detach();diagnostics.detach();await diagnostics.send();
+  assert.equal(cleared,1);assert.equal(sends,1);assert.equal(messageRemovals,1);assert.deepEqual(removed,['error','unhandledrejection','pagehide']);
+ }
+});
 test('falha de transporte mantém um único lote limitado e reenvia os mesmos IDs',async()=>{
  const sent=[],timers=[];const c=vm.createContext({performance,document:{},location:{pathname:'/options.html',protocol:'chrome-extension:'},setInterval(fn){timers.push(fn);return 0;},chrome:{runtime:{getManifest(){return{};},sendMessage(message){sent.push(message);return sent.length===1?Promise.reject(Error('transport down')):Promise.resolve({success:true});}},storage:{local:{async get(){return{};}},onChanged:{addListener(){}}}},addEventListener(){}});
  vm.runInContext(fs.readFileSync(require.resolve('../diagnostics-runtime.js'),'utf8'),c);await c.FalaDiagnostics.ready;await c.FalaDiagnostics.send();assert.equal(c.FalaDiagnostics.snapshot().failures,1);await c.FalaDiagnostics.send();assert.equal(sent.length,2);assert.equal(JSON.stringify(sent[0].payload.events),JSON.stringify(sent[1].payload.events));assert.equal(sent[1].payload.failures,1);
@@ -85,7 +97,7 @@ test('fila real distingue oito blocos em processamento do nono aguardando sessã
  const transport=new DistributedDictation({jobId,copies:1,retain:async()=>{},openLane:async options=>{const lane={...options,timeoutMs:15000,send(){},end(){},close(){},confirm(){}};lanes.push(lane);return lane;}});
  try{let packetSequence=0;for(let sequence=1;sequence<=9;sequence++){const chunk={jobId,chunkId:jobId+':'+sequence,sequence,startMs:(sequence-1)*100,endMs:sequence*100,overlapMs:0,speechAfterOverlap:true};await transport.submitAudioChunk({pcm:new Uint8Array([sequence,0]),chunk:{...chunk,packetSequence:++packetSequence,status:'streaming'}});await transport.submitAudioChunk({pcm:new Uint8Array(),endOnly:true,chunk:{...chunk,packetSequence:++packetSequence,status:'closed',cutReason:'silence'}});}
   clock=100;d.flush();let row=d.snapshot().events.findLast(e=>e.stage==='block-admission');assert.equal(lanes.length,8);assert.equal(row.details.size,9);assert.equal(row.details.inFlight,8);assert.equal(row.details.waiting,1);assert.equal(row.details.oldestWaitingMs,100);
-  lanes[0].receive({inputTranscription:{text:'controlled response',finished:true}});await new Promise(r=>setImmediate(r));clock=120;d.flush();row=d.snapshot().events.findLast(e=>e.stage==='block-admission');assert.equal(lanes.length,9);assert.equal(row.details.waiting,0);assert.equal(row.details.averageWaitMs,100);
+  lanes[0].receive({inputTranscription:{text:'controlled response',startOffset:'0s',endOffset:'0.0000625s'}});await new Promise(r=>setImmediate(r));clock=120;d.flush();row=d.snapshot().events.findLast(e=>e.stage==='block-admission');assert.equal(lanes.length,9);assert.equal(row.details.waiting,0);assert.equal(row.details.averageWaitMs,100);
  }finally{transport.cancel();globalThis.FalaDiagnostics=previous;}
 });
 test('instrumentação da admissão não altera validação nem deixa vaga retida em identidade inválida',async()=>{
@@ -103,4 +115,13 @@ test('ID real de tarefa Lens atravessa o adaptador TTS e mantém a correlação'
 });
 test('tempo decorrido da captura não é anunciado como custo de operação nem média zero fictícia',()=>{
  const d=core.create();d.legacy('stt',{jobId,scope:'capture',stage:'capture-progress',elapsedMs:90000});d.flush();const e=d.snapshot().events[0];assert.equal(e.details.elapsedMs,90000);assert.equal(e.durationMs,undefined);assert.equal(e.details.meanDurationMs,undefined);assert.equal(e.details.maxDurationMs,undefined);
+});
+
+test('a projeção do editor conserva a decisão do ACK sem incluir conteúdo',()=>{
+ for(const ackAccepted of [true,false]){
+  const safe=core.sanitize({component:'stt',category:'editor',stage:'editor-ack',jobId,details:{
+   revision:3,ackRevision:3,ackAccepted,text:'conteúdo privado'
+  }});
+  assert.deepEqual(safe.details,{revision:3,ackRevision:3,ackAccepted});
+ }
 });

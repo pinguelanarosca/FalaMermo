@@ -2,7 +2,7 @@
 importScripts('vad-assets/ort.wasm.min.js', 'vad-assets/hybrid.js', 'vad-assets/rescue.js', 'vad-assets/dual.js');
 
 const { SileroCapture } = self.HybridLab;
-const { BandPeriodicityRescue, PcmView } = self.RescueLab;
+const { PcmView } = self.RescueLab;
 const captures = new Map();
 let session;
 let tenModule;
@@ -24,17 +24,17 @@ async function prepare(warm) {
     if (!tenModule) { const {default:create}=await import('./vad-assets/ten/ten_vad.js'); tenModule=await create({locateFile:name=>new URL('vad-assets/ten/'+name,self.location.href).href}); }
     if (warm && !warmed) {
         const at = performance.now();
-        const disposable = new SileroCapture(ort, session);
+        const disposable = new SileroCapture(ort, session, {acoustic:false});
         const pcm = PcmView.alloc(3200);
         const frames = await disposable.push(pcm, true);
-        new BandPeriodicityRescue().push(pcm, frames);
+
         warmMs = performance.now() - at;
         warmed = true;
     }
     return { loadMs, warmMs, workerMs: performance.now() - start };
 }
 
-async function handle({ operation, id, seq, bytes, final, warm, postedAt }) {
+async function handle({ operation, id, seq, bytes, final, warm, postedAt, traceScores }) {
     if (operation === 'prepare') return { timing: await prepare(warm) };
     if (operation === 'open') {
         const timing = await prepare(warm);
@@ -60,7 +60,7 @@ async function handle({ operation, id, seq, bytes, final, warm, postedAt }) {
             try { return await session.run(feeds); }
             finally { capture.onnxMs += performance.now() - started; }
         },
-    });
+    }, {acoustic:false});
     capture.ten ??= new self.DualVad.TenCapture(tenModule);
     capture.agreement ??= new self.DualVad.TemporalAgreement();
     capture.sileroSamples ??= 0;
@@ -98,6 +98,10 @@ async function handle({ operation, id, seq, bytes, final, warm, postedAt }) {
             workerFinishedAt: performance.timeOrigin + finished,
         },
         scores: seq === 1 ? frames.map(frame => frame.probability) : undefined,
+        ...(traceScores === true ? { traceScores: {
+          silero: sileroFrames.slice(0, 32), ten: tenFrames.slice(0, 32).map(({start,end,probability})=>({start,end,probability})),
+          truncated: sileroFrames.length > 32 || tenFrames.length > 32
+        } } : {}),
     };
 }
 

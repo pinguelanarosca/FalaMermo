@@ -4,17 +4,17 @@ const url='https://example.test/page',nativePermissionError="Either the '<all_ur
 function bundle(state={}){
  const data={},notifications=[],playbacks=[],captures=[],pages=[],vision=[],logs=[],history=[],target={id:5,windowId:7,active:true,url};let reads=0;
  const chrome={storage:{session:{async get(key){return{[key]:data[key]};},async set(value){Object.assign(data,structuredClone(value));}}},runtime:{getURL:file=>'chrome-extension://test/'+file,async sendMessage(message){notifications.push(message);return{success:true};}},permissions:{request(){throw Error('request proibido no background');}},tabs:{async get(id){assert.equal(id,5);return state.tab?.(++reads,{...target})||target;},async captureVisibleTab(windowId,options){captures.push({windowId,options});if(state.denied)throw Error(nativePermissionError);return'data:image/jpeg;base64,aW1hZ2Vt';},async create(properties){pages.push(properties);return{id:9};}}};
- const context=vm.createContext({chrome,structuredClone,AbortController,console,setTimeout:(callback,ms)=>{if(state.timers&&ms===30000){state.timers.push(callback);return {fixtureTimer:true};}return setTimeout(callback,ms);},clearTimeout:timer=>{if(!timer?.fixtureTimer)clearTimeout(timer);},Date});
+ const context=vm.createContext({chrome,structuredClone,AbortController,console,setTimeout:(callback,ms)=>{if(state.timers&&ms===140000){state.timers.push(callback);return {fixtureTimer:true};}return setTimeout(callback,ms);},clearTimeout:timer=>{if(!timer?.fixtureTimer)clearTimeout(timer);},Date});
  vm.runInContext(require('./load-background.cjs')(path.join(root,'background.js')).replace('__require("extension/src/background/index.ts");','globalThis.factories=__modules;'),context);
  const cache={};const overrides={
-  'extension/src/services/storage/chromeStorageAdapter.ts':{chromeStorage:{async getMany(){return{api:{apiKey:'fake-only'},audio:{},agents:{customAgents:[{metadata:{id:'custom'},instructions:{lensInspectionInstruction:'Instrução preservada'},modelPreferences:{visionModelId:'vision-preserved'}}]},models:{}};},async get(){return{enabled:true,maxEntries:50,recentItems:[]};},async update(_key,callback){history.push(callback({recentItems:[]}));}}},
+  'extension/src/services/storage/chromeStorageAdapter.ts':{chromeStorage:{async getMany(){return{api:{apiKey:'fake-only'},audio:{},ui:state.ui,agents:{customAgents:[{metadata:{id:'custom'},instructions:{lensInspectionInstruction:'Instrução preservada'},modelPreferences:{visionModelId:'vision-preserved'}}]},models:{}};},async get(){return{enabled:true,maxEntries:50,recentItems:[]};},async update(_key,callback){history.push(callback({recentItems:[]}));}}},
   'extension/src/services/backgroundPlayback.ts':{hasDocument:async()=>false,async handlePlaybackCommand(payload){playbacks.push(payload);return{success:true};}},
   'extension/src/services/diagnosticLogger.ts':{async logDiagnostic(packet){logs.push(packet);}},
-  'extension/src/services/geminiDirectClient.ts':{geminiDirectClient:{async inspectVisionContext(...args){vision.push(args);if(state.vision) return state.vision(...args);return'Descrição existente';}}},
+  'extension/src/services/geminiDirectClient.ts':{geminiDirectClient:{async inspectLensContext(...args){vision.push(args);if(state.vision) return state.vision(...args);return'Descrição existente';}}},
  };
  function load(id){if(overrides[id])return overrides[id];if(cache[id])return cache[id].exports;const module=cache[id]={exports:{}};context.factories[id](module,module.exports,load);return module.exports;}
  const router=load('extension/src/background/messageRouter.ts');
- return{data,notifications,playbacks,router,captures,pages,vision,logs,history,run:()=>router.handleExtensionMessage({type:'LENS_ANALYZE_REQUEST',payload:{agentId:'custom'}},{url,tab:target})};
+ return{data,notifications,playbacks,router,captures,pages,vision,logs,history,run:()=>router.handleExtensionMessage({type:'LENS_ANALYZE_REQUEST',payload:{agentId:'custom',mode:state.mode}},{url,tab:target})};
 }
 test('manifest declara all_urls somente como host opcional, preservando obrigatórias',()=>{
  const manifest=JSON.parse(fs.readFileSync(path.join(root,'manifest.json'),'utf8'));assert.deepEqual(manifest.optional_host_permissions,['<all_urls>']);assert.deepEqual(manifest.host_permissions,['https://generativelanguage.googleapis.com/*']);assert.ok(manifest.permissions.includes('activeTab'));assert.ok(!manifest.permissions.includes('<all_urls>'));
@@ -23,7 +23,7 @@ test('recusa de permissão simulada encaminha para UI própria, sem request no b
  const env=bundle({denied:true}),result=await env.run();assert.equal(result.code,'LENS_CAPTURE_PERMISSION_REQUIRED');assert.equal(result.success,false);assert.equal(env.vision.length,0);assert.equal(env.captures[0].windowId,7);assert.equal(env.pages.length,1);assert.equal(env.pages[0].url,'chrome-extension://test/lens-permission.html?tabId=5');assert.equal(env.pages[0].windowId,7);assert.equal(env.logs.some(x=>x.level==='error'),false);assert.equal(env.history.length,0);assert.ok(!result.error.includes(nativePermissionError));
 });
 test('captura autorizada mantém imagem, instrução, chave/modelo e análise existente',async()=>{
- const env=bundle(),result=await env.run();assert.equal(result.success,true);assert.equal(result.data,'Descrição existente');assert.equal(env.pages.length,0);assert.equal(env.captures.length,1);assert.equal(env.captures[0].windowId,7);assert.deepEqual(JSON.parse(JSON.stringify(env.captures[0].options)),{format:'jpeg',quality:90});const [...args]=env.vision[0];const {signal,...visionOptions}=args.pop();assert.equal(signal.aborted,false);args.push(visionOptions);assert.deepEqual(JSON.parse(JSON.stringify(args)),['aW1hZ2Vt',require('../live-config.js').LITERAL_SELECTION_OCR,{apiKey:'fake-only'},'vision-preserved',{selectionMode:'literal',literalOcr:true,agentId:'custom',mimeType:'image/jpeg'}]);
+ const env=bundle(),result=await env.run();assert.equal(result.success,true);assert.equal(result.data,'Descrição existente');assert.equal(env.pages.length,0);assert.equal(env.captures.length,1);assert.equal(env.captures[0].windowId,7);assert.deepEqual(JSON.parse(JSON.stringify(env.captures[0].options)),{format:'jpeg',quality:90});const [...args]=env.vision[0];const {signal,...visionOptions}=args.pop();assert.equal(signal.aborted,false);args.push(visionOptions);assert.deepEqual(JSON.parse(JSON.stringify(args)),['aW1hZ2Vt',null,{apiKey:'fake-only'},'gemini-3.8-live-extended-thinking',{selectionMode:'literal',outputLanguage:'original',literalOcr:true,agentId:'custom',mimeType:'image/jpeg'}]);
 });
 test('aba inativa/navegando/mudada não é capturada nem enviada',async()=>{
  for(const override of [{active:false},{url:'https://other.test/'},{pendingUrl:'https://other.test/'}]){const env=bundle({tab:(_n,t)=>({...t,...override})}),result=await env.run();assert.equal(result.code,'LENS_TAB_CHANGED');assert.equal(env.captures.length,0);assert.equal(env.vision.length,0);assert.equal(env.pages.length,0);}
@@ -91,6 +91,15 @@ test('deadline global aborta requisição de visão e registra erro na tarefa',a
  const running=env.run();await flush();assert.equal(timers.length,1);
  timers[0]();const result=await running;
  assert.equal(signal.aborted,true);assert.equal(result.success,false);
- const [job]=env.data['falamermo.globalJobs.v1'].jobs;assert.equal(job.status,'error');assert.match(job.error,/30s/);
+ const [job]=env.data['falamermo.globalJobs.v1'].jobs;assert.equal(job.status,'error');assert.match(job.error,/Tempo limite/);
  release('Não narrar depois do timeout');await flush();assert.equal(env.playbacks.length,0);
+});
+
+test('preferência Lens acompanha os dois modos até o cliente Live', async()=>{
+ for(const mode of ['literal','interpret']){
+  const env=bundle({mode,ui:{lensOutputLanguage:'pt-BR'}});
+  assert.equal((await env.run()).success,true);
+  assert.equal(env.vision[0].at(-1).selectionMode,mode);
+  assert.equal(env.vision[0].at(-1).outputLanguage,'pt-BR');
+ }
 });

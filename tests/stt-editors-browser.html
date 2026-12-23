@@ -10,6 +10,7 @@
 import {Schema} from 'prosemirror-model';
 import {EditorState} from 'prosemirror-state';
 import {EditorView} from 'prosemirror-view';
+if(new URLSearchParams(location.search).has('react'))await import('/react-fixture.js');
 const schema=new Schema({nodes:{doc:{content:'paragraph+'},paragraph:{content:'inline*',toDOM:()=>['p',0],parseDOM:[{tag:'p'}]},text:{group:'inline'},hard_break:{inline:true,group:'inline',selectable:false,toDOM:()=>['br'],parseDOM:[{tag:'br'}]}},marks:{strong:{toDOM:()=>['strong',0],parseDOM:[{tag:'strong'}]},em:{toDOM:()=>['em',0],parseDOM:[{tag:'em'}]}}});
 const host=document.querySelector('#fixtures'),other=document.querySelector('#other');
 const assert=(value,message)=>{if(!value)throw Error(message);};
@@ -73,6 +74,19 @@ document.querySelector('#run').onclick=async function(){
   f.select(13,17);f.element.dispatchEvent(new InputEvent('beforeinput',{bubbles:true,inputType:'insertText',data:'MEU'}));document.execCommand('insertText',false,'MEU');await pause();const edited=f.value();
   assert(!(await f.insertion.apply('não substituir',{final:true})).inserted,'conflito aceito');assert(f.value()===edited,'edição perdida');
  }finally{f.dispose();}});
+ if(globalThis.mountControlledReact)await check('React DOM controlado mantém literal e atualiza o estado',async()=>{
+  const slot=document.createElement('div');host.append(slot);
+  const react=globalThis.mountControlledReact(slot);
+  await new Promise(resolve=>requestAnimationFrame(resolve));
+  const field=slot.querySelector('textarea');field.focus();
+  const writer=new DictationRuntime.SessionInsertion(DictationRuntime.captureTarget());
+  try{
+   const text='api.example.com custa 3.14; user@example.com\n  🧪';
+   const result=await writer.apply(text,{final:true});
+   assert(result.inserted,result.reason);
+   assert(field.value===text&&slot.querySelector('output').textContent===text,'valor ou estado React perdeu o literal');
+  }finally{writer.dispose();react.unmount();slot.remove();}
+ });
  document.querySelector('#result').textContent=JSON.stringify({done:true,gemini:false,microphone:false,results},null,2);this.disabled=false;
 };
 </script></html>

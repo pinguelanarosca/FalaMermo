@@ -7,7 +7,7 @@ function environment(acquire,slowInit=false,cacheLimit){
  let Processor;vm.runInNewContext(fs.readFileSync(path.join(__dirname,'..','pcm-player-worklet.js'),'utf8'),{sampleRate:24000,Float32Array,AudioWorkletProcessor:class{constructor(){this.port={postMessage(){}};}},registerProcessor:(_name,type)=>Processor=type});
  class AudioWorkletNode{constructor(){this.sent=[];this.processor=new Processor();this.processor.port.postMessage=data=>queueMicrotask(()=>this.port.onmessage?.({data}));this.port={postMessage:(data,transfer)=>{const copy=structuredClone(data,{transfer});this.sent.push(copy);this.processor.port.onmessage({data:copy});}};nodes.push(this);}connect(x){return x;}}
  class Manager{async acquire(options){attempts.push({jobId:options.jobId,blockId:options.blockId,modelId:options.modelId,keyIndex:options.keyIndex});return acquire(options);}release(){}retire(session){session.closed=true;}}
- const context=vm.createContext({console,performance,structuredClone,setTimeout,clearTimeout,AudioContext,AudioWorkletNode,AbortController,DataView,Float32Array,Uint8Array,LiveConfig:config,LiveSessions:{LiveSessionManager:Manager,classifyLiveError:require('../live-session-manager.js').classifyLiveError},chrome:{runtime:{getURL:x=>x,onMessage:{addListener(fn){listener=fn;}},sendMessage(msg){events.push(msg.payload);return Promise.resolve();}}}});
+ const context=vm.createContext({console,performance,structuredClone,setTimeout,clearTimeout,AudioContext,AudioWorkletNode,AbortController,DataView,Float32Array,Uint8Array,LiveConfig:config,LiveSessions:{LiveSessionManager:Manager,classifyLiveError:require('../live-session-manager.js').classifyLiveError},chrome:{runtime:{getURL:x=>x,onMessage:{addListener(fn){listener=fn;}},sendMessage(msg){events.push(msg.payload);return Promise.resolve({success:true,jobId:msg.payload?.jobId??null,eventSeq:msg.payload?.eventSeq??null,result:'applied'});}}}});
  vm.runInContext(fs.readFileSync(path.join(__dirname,'..','offscreen.js'),'utf8').replace('PLAYBACK_CACHE_LIMIT=128*1024*1024',cacheLimit?'PLAYBACK_CACHE_LIMIT='+cacheLimit:'PLAYBACK_CACHE_LIMIT=128*1024*1024'),context);
  const command=payload=>new Promise(resolve=>listener({target:'offscreen',type:'LIVE_OFFSCREEN_COMMAND',payload},{},resolve));
  return{command,events,contexts,nodes,attempts};
@@ -18,13 +18,13 @@ const shortTurn={async sendTurn(_text,onMessage){
  return{metrics:{}};
 }};
 const base={operation:'TTS_LIVE_START',tabId:1,playerId:'p',requestId:'r',jobId:'j',modelId:'gemini-3.8-live',models:['gemini-3.8-live','gemini-3.8-live-extended-thinking'],apiKeys:Array.from({length:9},(_,i)=>'fake-'+i),text:'Teste.',maxParallelLiveSessions:1};
-test('cadeia completa ordena modelos, esgota chaves e nunca aciona convencionais',async()=>{
+test('TTS esgota só as chaves do modelo fixo',async()=>{
  const models=config.LIVE_MODEL_PRIORITY,env=environment(async()=>{throw Error('Quota exceeded');});await env.command({...base,models:[models[0],models[3],models[2],models[1],'gemini-3.8-flash-tts']});await flush();await flush();
- assert.deepEqual(env.attempts.map(x=>[x.modelId,x.keyIndex]),models.flatMap(model=>Array.from({length:9},(_,i)=>[model,i+1])));assert.ok(env.events.some(e=>e.event==='error'&&/Fallback Live esgotado/.test(e.error)));
+ assert.deepEqual(env.attempts.map(x=>[x.modelId,x.keyIndex]),Array.from({length:9},(_,i)=>[base.modelId,i+1]));assert.ok(env.events.some(e=>e.event==='error'&&/Chaves elegíveis do TTS Live esgotadas/.test(e.error)));
 });
 test('ranking passivo só altera chaves do modelo atual, respeitando cooldown',async()=>{
  const env=environment(async o=>{if(o.modelId===base.modelId)throw Error('WebSocket closed');return shortTurn;});
- await env.command({...base,keyOrderByModel:{[base.modelId]:[7,2],['gemini-3.8-live-extended-thinking']:[4]}});await flush();await flush();assert.deepEqual(env.attempts.map(x=>[x.modelId,x.keyIndex]),[[base.modelId,8],[base.modelId,3],['gemini-3.8-live-extended-thinking',5]]);
+ await env.command({...base,keyOrderByModel:{[base.modelId]:[7,2],['gemini-3.8-live-extended-thinking']:[4]}});await flush();await flush();assert.deepEqual(env.attempts.map(x=>[x.modelId,x.keyIndex]),[[base.modelId,8],[base.modelId,3]]);
 });
 test('modelo convencional/Translate ou JSON incompatível não cria player/sessão',async()=>{
  for(const extra of [{modelId:'gemini-3.8-flash-tts'},{modelId:'gemini-3.5-live-translate-preview'},{jsonMode:'override',advancedJson:{setup:{model:'models/gemini-3.8-flash-tts'}}}]){
@@ -34,10 +34,10 @@ test('modelo convencional/Translate ou JSON incompatível não cria player/sess�
 test('turno sem PCM não anuncia sucesso e esgota somente os pares Live',async()=>{
  const env=environment(async()=>({sendTurn:async()=>({chunks:[],metrics:{}})}));await env.command({...base,apiKeys:['fake'],models:config.LIVE_TTS_MODELS});await flush();await flush();assert.deepEqual(env.attempts.map(x=>x.modelId),config.LIVE_TTS_MODELS);assert.equal(env.events.some(x=>x.event==='generation-complete'),false);assert.ok(env.events.some(x=>x.event==='error'&&/não retornou áudio/.test(x.error)));
 });
-test('offscreen esgota nove chaves por modelo em AUTH/QUOTA/TRANSIENT',async()=>{
+test('offscreen esgota as nove chaves de um único modelo em AUTH/QUOTA/TRANSIENT',async()=>{
  for(const message of ['Invalid API key','Quota exceeded','WebSocket closed']){
   const env=environment(async o=>{if(o.modelId==='gemini-3.8-live')throw new Error(message);return shortTurn;});await env.command(base);await flush();await flush();
-  assert.deepEqual(env.attempts.map(x=>[x.modelId,x.keyIndex]),[...Array.from({length:9},(_,i)=>['gemini-3.8-live',i+1]),['gemini-3.8-live-extended-thinking',1]]);
+  assert.deepEqual(env.attempts.map(x=>[x.modelId,x.keyIndex]),Array.from({length:9},(_,i)=>[base.modelId,i+1]));
  }
 });
 test('três blocos paralelos terminam 3 → 1 → 2 e enfileiram 1 → 2 → 3 sem mistura',async()=>{

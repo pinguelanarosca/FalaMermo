@@ -6,8 +6,8 @@ class GeminiPcmProcessor extends AudioWorkletProcessor{
   this.retainedFrames=Math.min(this.sampleRate*60,3*1024*1024);
   this.port.onmessage=({data})=>{
    if(data.type==='enqueue'){const frames=new Float32Array(data.buffer);if(frames.length){this.queue.push({frames,blockId:data.blockId,start:this.totalFrames,end:this.totalFrames+frames.length,drained:false});this.totalFrames+=frames.length;}else this.port.postMessage({type:'drain'});}
-   if(data.type==='flush'){this.queue=[];this.index=0;this.cursor=0;this.totalFrames=0;this.started=false;this.rendering=false;}
-   if(data.type==='pause'){this.paused=data.value;this.rendering=false;}
+   if(data.type==='flush'){this.visualEnergy=0;this.visualFrames=0;this.queue=[];this.index=0;this.cursor=0;this.totalFrames=0;this.started=false;this.rendering=false;}
+   if(data.type==='pause'){this.paused=data.value;this.rendering=false;this.visualEnergy=0;this.visualFrames=0;}
    if(data.type==='rate'&&Number.isFinite(data.value))this.rate=Math.max(.5,Math.min(2,data.value));
    if(data.type==='pitch'&&Number.isFinite(data.value))this.pitch=Math.max(.2,Math.min(3,data.value));
    if(data.type==='seek'&&Number.isFinite(data.deltaSeconds)){
@@ -46,6 +46,10 @@ class GeminiPcmProcessor extends AudioWorkletProcessor{
    this.rendering=Boolean(written);
    this.port.postMessage({type:'playback-state',rendering:this.rendering,controlSeq:this.controlSeq});
   }
+  // Observe somente as amostras que o player acabou de entregar ao grafo.
+  let energy=0;for(let i=0;i<out.length;i++)energy+=out[i]*out[i];
+  this.visualEnergy=(this.visualEnergy||0)+energy;this.visualFrames=(this.visualFrames||0)+out.length;
+  if(this.visualFrames>=this.sampleRate/20){this.port.postMessage({type:'visual-level',level:Math.min(1,Math.sqrt(this.visualEnergy/this.visualFrames))});this.visualEnergy=0;this.visualFrames=0;}
   const audible=out.some(value=>Math.abs(value)>1e-6);
   if(audible!==this.audible){this.audible=audible;this.port.postMessage({type:'signal-state',active:audible});}
   if(written)this.report();return true;

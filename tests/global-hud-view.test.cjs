@@ -1,14 +1,22 @@
-const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs');
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const GlobalHud=require('../global-hud.js');
 
 function dom(){
   const doc={activeElement:null,defaultView:{navigator:{}}};
   class Element{
-    constructor(tag){this.tagName=tag.toUpperCase();this.ownerDocument=doc;this.children=[];this.dataset={};this.attributes={};this.textContent='';this.hidden=false;this.disabled=false;this.value='';}
+    constructor(tag){this.tagName=tag.toUpperCase();this.ownerDocument=doc;this.children=[];this.dataset={};this.attributes={};this.textContent='';this.hidden=false;this.disabled=false;this.value='';this.classList={
+      add:(...names)=>{this.className=[...new Set([...String(this.className||'').split(/\s+/).filter(Boolean),...names])].join(' ');},
+      toggle:(name,visible)=>{if(visible)this.classList.add(name);else this.className=String(this.className||'').split(/\s+/).filter(value=>value!==name).join(' ');}
+    };}
+    get firstChild(){return this.children[0]||null;}
     append(...nodes){for(const node of nodes){if(node.parentNode)node.remove();this.children.push(node);node.parentNode=this;}}
+    replaceChildren(...nodes){for(const child of this.children)child.parentNode=null;this.children=[];this.append(...nodes);}
+    querySelector(selector){return selector.startsWith('#')?all(this).slice(1).find(node=>node.id===selector.slice(1))||null:null;}
     setAttribute(name,value){this.attributes[name]=value;}
+    getAttribute(name){return this.attributes[name]??null;}
     insertBefore(node,before){if(node===before)return;if(node.parentNode)node.remove();const index=this.children.indexOf(before);this.children.splice(index<0?this.children.length:index,0,node);node.parentNode=this;}
     focus(){doc.activeElement=this;}
+    click(){return this.onclick?.();}
     remove(){if(this.parentNode){this.parentNode.children=this.parentNode.children.filter(node=>node!==this);this.parentNode=null;}}
   }
   doc.createElement=tag=>new Element(tag);
@@ -58,7 +66,7 @@ test('duas representações recebem o mesmo estado sem inserir texto na aba visu
   let current=state();const a=fixture({initial:current}),b=fixture({initial:current});await Promise.all([a.view.ready,b.view.ready]);
   current={...current,revision:2,jobs:current.jobs.map(job=>job.jobId==='stt-two'?{...job,status:'completed',text:'Transcrição final.',partialText:'',controls:{copy:true,remove:true}}:job)};
   a.view.update(current);b.view.update(current);
-  assert.equal(a.card('stt-two').children[3].children[1].textContent,'Transcrição final.');assert.equal(b.card('stt-two').children[3].children[1].textContent,'Transcrição final.');
+  assert.equal(a.all(a.card('stt-two')).find(n=>n.className==='fm-global-text').textContent,'Transcrição final.');assert.equal(b.all(b.card('stt-two')).find(n=>n.className==='fm-global-text').textContent,'Transcrição final.');
   assert.equal(a.requests.length,1);assert.equal(b.requests.length,1);
   const commands=fs.readFileSync(require.resolve('../global-hud.js'),'utf8');assert.doesNotMatch(commands,/injectTranscribedText|STT_LIVE_START|TTS_LIVE_START/);assert.deepEqual([...commands.matchAll(/execCommand\(([^)]*)\)/g)].map(m=>m[1]),["'copy'"],'renderização não injeta texto: o único comando de compatibilidade é cópia explícita');
 });
@@ -96,8 +104,8 @@ test('minimização esconde o corpo; painel continua acessível e cópia fica s�
 
 test('atualizações preservam DOM selecionável, removem só job indicado e controles TTS não cruzam tarefas',async()=>{
   let current=state();const e=fixture({send:async message=>{if(message.type==='HUD_GLOBAL_COMMAND')current={...current,revision:current.revision+1};return{success:true,state:current};}});await e.view.ready;
-  const first=e.card('tts-one'),body=first.children[3].children[1],volume=e.find(n=>n.dataset.control==='volume');volume.value='.35';await volume.oninput();assert.equal(e.requests.at(-1).type,'HUD_GLOBAL_SET');assert.deepEqual(e.requests.at(-1).payload,{volume:.35});
-  current={...current,revision:3,jobs:current.jobs.map(job=>({...job,progress:{forwardedChunks:90,pendingChunks:2}}))};e.view.update(current);assert.equal(e.card('tts-one'),first);assert.equal(e.card('tts-one').children[3].children[1],body);assert.equal(body.textContent,'Texto público da narração.');
+  const first=e.card('tts-one'),body=e.all(first).find(n=>n.className==='fm-global-text'),volume=e.find(n=>n.dataset.control==='volume');volume.value='.35';await volume.oninput();assert.equal(e.requests.at(-1).type,'HUD_GLOBAL_SET');assert.deepEqual(e.requests.at(-1).payload,{volume:.35});
+  current={...current,revision:3,jobs:current.jobs.map(job=>({...job,progress:{forwardedChunks:90,pendingChunks:2}}))};e.view.update(current);assert.equal(e.card('tts-one'),first);assert.equal(e.all(e.card('tts-one')).find(n=>n.className==='fm-global-text'),body);assert.equal(body.textContent,'Texto público da narração.');
   e.view.update({...current,revision:4,jobs:current.jobs.filter(job=>job.jobId!=='stt-two')});assert.equal(e.card('stt-two'),undefined);assert.equal(e.card('tts-one'),first);assert.ok(e.card('tts-three'));
 });
 
@@ -107,10 +115,18 @@ test('comando recusado não produz rejeição perdida nem altera outros cartões
   let resolve;const deferred=new Promise(r=>resolve=r),late=fixture({send:()=>deferred});late.view.destroy();resolve({success:true,state:state()});await late.view.ready;assert.equal(late.container.children.length,0);assert.equal(late.view.update(state(20)),false);
 });
 
-test('popup carrega renderer e controla estado global mesmo em página protegida, sem iniciar jobs',()=>{
+test('Popup compõe os controles em módulo próprio sobre o renderer compartilhado',()=>{
   const html=fs.readFileSync(require.resolve('../popup.html'),'utf8'),source=fs.readFileSync(require.resolve('../popup.js'),'utf8');
-  assert.match(html,/<section id="globalTasks"/);assert.ok(html.indexOf('src="global-hud.js"')<html.indexOf('src="popup.js"'));
-  assert.match(source,/GlobalHud\.mount\([^\n]+panel:true/);assert.match(source,/HUD_GLOBAL_STATE/);assert.doesNotMatch(source,/CMD_READ_SELECTION|CMD_START_DICTATION|chrome\.tabs|chrome\.scripting|TOGGLE_HUD/);assert.doesNotMatch(html,/id="read"|id="dictate"/);assert.match(fs.readFileSync(require.resolve('../global-hud.js'),'utf8'),/HUD_GLOBAL_UI_SET/);
+  const hud=fs.readFileSync(require.resolve('../global-hud.js'),'utf8'),controls=fs.readFileSync(require.resolve('../popup-controls.js'),'utf8');
+  assert.match(html,/id="globalTasks"/);
+  assert.ok(html.indexOf('src="global-hud.js"')<html.indexOf('src="popup-controls.js"'));
+  assert.ok(html.indexOf('src="popup-controls.js"')<html.indexOf('src="popup.js"'));
+  assert.match(source,/PopupControls\.mount\(/);
+  assert.match(controls,/GlobalHud\.mount\([\s\S]+surface: 'popup'/);
+  assert.match(hud,/HUD_GLOBAL_UI_SET/);
+  assert.doesNotMatch(hud,/popupTools|PopupControls/);
+  assert.doesNotMatch(source+controls,/CMD_READ_SELECTION|CMD_START_DICTATION|chrome\.tabs|chrome\.scripting|TOGGLE_HUD/);
+  assert.doesNotMatch(html,/id="read"|id="dictate"/);
 });
 
 test('callback de estado sincroniza wrapper sem GET duplicado ou recursão em mesma revisão',async()=>{
@@ -131,8 +147,8 @@ test('falha e limites de armazenamento são visíveis sem ocultar o texto recupe
 
 test('player global usa comando único independente da seleção e nunca inicia concluídos',async()=>{
  let current={...state(),activeTaskId:'stt-two'};
- const e=fixture({send:async message=>{if(message.type==='HUD_GLOBAL_TOGGLE'){const playing=current.jobs.some(j=>j.status==='playing');current={...current,revision:current.revision+1,jobs:current.jobs.map(j=>j.type==='TTS'?{...j,status:playing?'paused':'completed'}:j)};}return{success:true,state:current};}});await e.view.ready;
- const toggle=e.find(n=>n.dataset.action==='toggle');assert.equal(toggle.textContent,'⏸');await toggle.onclick();assert.equal(e.requests.at(-1).type,'HUD_GLOBAL_TOGGLE');assert.deepEqual(e.requests.at(-1).payload,{action:'pause',jobId:'tts-one'});assert.equal(toggle.textContent,'▶');await toggle.onclick();assert.equal(toggle.disabled,true);
+ const e=fixture({send:async message=>{if(message.type==='HUD_GLOBAL_TOGGLE'){const playing=current.jobs.some(j=>j.status==='playing');current={...current,revision:current.revision+1,playback:{paused:playing},jobs:current.jobs.map(j=>j.type==='TTS'?{...j,status:playing?'paused':'completed'}:j)};}return{success:true,state:current};}});await e.view.ready;
+ const toggle=e.find(n=>n.dataset.action==='toggle');assert.equal(toggle.textContent,'⏸');await toggle.onclick();assert.equal(e.requests.at(-1).type,'HUD_GLOBAL_TOGGLE');assert.deepEqual(e.requests.at(-1).payload,{action:'pause'});assert.equal(toggle.textContent,'▶');await toggle.onclick();assert.equal(toggle.disabled,false);
  assert.equal(e.all().filter(n=>n.dataset.action==='toggle').length,1);assert.ok(!e.requests.some(m=>m.payload?.action==='play'));
 });
 
@@ -140,8 +156,8 @@ test('tarefa manual edita, cola, sincroniza, expande/recolhe e inicia no motor e
  const r=require('../global-jobs.js').create();let count=0;const d=dom(),requests=[];
  const view=GlobalHud.mount(d.container,{panel:true,send:async message=>{requests.push(message);if(message.type==='HUD_GLOBAL_CREATE')return{success:true,state:await r.draft({jobId:'manual-'+(++count),agentId:'custom',origin:{}})};const p=message.payload||{};if(message.type==='HUD_GLOBAL_COMMAND'){if(p.action==='edit')await r.edit(p);if(p.action==='collapse')await r.collapse(p);if(p.action==='play'){await r.preparePlayback({jobId:p.jobId,requestId:'play-1'});await r.event({jobId:p.jobId,requestId:'play-1',event:'play',eventSeq:1});}}return{success:true,state:await r.get()};}});await view.ready;
  await d.find(n=>n.dataset.action==='create').onclick();const editor=d.find(n=>n.tagName==='TEXTAREA');assert.equal(editor.disabled,false);editor.value='Texto digitado.';await editor.oninput();await editor.onchange();editor.value+='\nTexto colado com <tag> e símbolos.';await editor.oninput();assert.equal((await r.get()).jobs[0].text,editor.value);
- await d.button('manual-1','collapse').onclick();assert.equal(d.card('manual-1').children[3].hidden,true);await d.button('manual-1','collapse').onclick();assert.equal(d.card('manual-1').children[3].hidden,false);
- assert.equal(d.find(n=>n.dataset.action==='toggle').disabled,true);await d.button('manual-1','playPause').onclick();assert.equal((await r.get()).jobs[0].status,'playing');assert.equal(editor.disabled,true);assert.equal((await r.get()).jobs[0].agentId,'custom');assert.ok(!requests.some(m=>/CMD_|STT_LIVE|LENS/.test(m.type)));assert.equal(d.all().filter(n=>n.dataset.control==='volume').length,1);view.destroy();
+ await d.button('manual-1','collapse').onclick();assert.equal(d.all(d.card('manual-1')).find(n=>n.className==='fm-global-detail').hidden,true);await d.button('manual-1','collapse').onclick();assert.equal(d.all(d.card('manual-1')).find(n=>n.className==='fm-global-detail').hidden,false);
+ assert.equal(d.find(n=>n.dataset.action==='toggle').disabled,false);await d.button('manual-1','playPause').onclick();assert.equal((await r.get()).jobs[0].status,'playing');assert.equal(editor.disabled,true);assert.equal((await r.get()).jobs[0].agentId,'custom');assert.ok(!requests.some(m=>/CMD_|STT_LIVE|LENS/.test(m.type)));assert.equal(d.all().filter(n=>n.dataset.control==='volume').length,1);view.destroy();
 });
 
 test('edição rejeitada preserva rascunho local e não inicia áudio com texto divergente',async()=>{
@@ -159,31 +175,53 @@ test('Play imediatamente após digitar espera save em voo e não envia Pause a r
  const editor=e.find(n=>n.tagName==='TEXTAREA');editor.value='Texto recém-digitado.';const saving=editor.oninput(),playing=e.button('manual','playPause').onclick();assert.ok(!requests.some(m=>m.payload?.action==='play'));release();await Promise.all([saving,playing]);assert.deepEqual(requests.filter(m=>m.type==='HUD_GLOBAL_COMMAND').map(m=>m.payload.action),['edit','play']);assert.equal(e.find(n=>n.dataset.action==='toggle').textContent,'⏸');
 });
 
-test('cartão recolhido deixa somente cabeçalho e três controles; ordem segue createdAt em quatro views',async()=>{
+test('cartão recolhido preserva transporte individual e cabeçalho; ordem segue createdAt em quatro views',async()=>{
  const initial={...state(),jobs:state().jobs.map((j,i)=>({...j,createdAt:i+1,collapsed:true}))},views=Array.from({length:4},()=>fixture({initial}));await Promise.all(views.map(e=>e.view.ready));
- for(const e of views){const card=e.card('tts-one');for(const child of card.children.slice(1))assert.equal(child.hidden,true);assert.deepEqual(card.children[0].children.find(n=>n.className==='fm-global-card-tools').children.map(n=>n.dataset.action),['collapse','maximize','remove']);assert.equal(e.button('tts-one','copy'),undefined);assert.deepEqual(e.find(n=>n.className==='fm-global-jobs').children.map(n=>n.dataset.jobId),['tts-three','stt-two','tts-one']);}
+ for(const e of views){const card=e.card('tts-one');for(const child of card.children.slice(1))assert.equal(child.hidden,!String(child.className).includes('fm-global-task-transport'));assert.deepEqual(card.children[0].children.find(n=>n.className==='fm-global-card-tools').children.map(n=>n.dataset.action),['collapse','maximize','remove']);assert.equal(e.button('tts-one','copy'),undefined);assert.deepEqual(e.find(n=>n.className==='fm-global-jobs').children.map(n=>n.dataset.jobId),['tts-three','stt-two','tts-one']);}
  const next={...initial,revision:2,jobs:initial.jobs.map(j=>({...j,updatedAt:100,progress:{currentTime:1}}))};views.forEach(e=>e.view.update(next));assert.ok(views.every(e=>e.find(n=>n.className==='fm-global-jobs').children[0].dataset.jobId==='tts-three'));
 });
 test('janela usa mesmo job e cópia STT editável separada; conflito preserva buffer local',async()=>{
  const initial={...state(),jobs:[{jobId:'s',type:'STT',status:'completed',text:'Original <img onerror=alert(1)>',workingText:'Cópia.',controls:{edit:true}}]},e=fixture({initial,jobId:'s',send:async m=>m.type==='HUD_GLOBAL_GET'?{success:true,state:initial}:{success:false,error:'Texto alterado em outro painel.'}});await e.view.ready;
- assert.equal(e.card('s').children[3].children[1].textContent,initial.jobs[0].text);assert.equal(e.button('s','playPause').hidden,false);const editor=e.find(n=>n.tagName==='TEXTAREA');assert.equal(editor.value,'Cópia.');editor.value='Pendente.';await editor.oninput();e.view.update({...initial,revision:3,jobs:[{...initial.jobs[0],workingText:'Outro painel.'}]});assert.equal(editor.value,'Pendente.');assert.ok(e.all().some(n=>n.textContent.includes('outro painel')));assert.equal(e.button('s','copy').hidden,false);
+ assert.equal(e.all(e.card('s')).find(n=>n.className==='fm-global-text').textContent,initial.jobs[0].text);assert.equal(e.button('s','playPause').hidden,false);const editor=e.find(n=>n.tagName==='TEXTAREA');assert.equal(editor.value,'Cópia.');editor.value='Pendente.';await editor.oninput();e.view.update({...initial,revision:3,jobs:[{...initial.jobs[0],workingText:'Outro painel.'}]});assert.equal(editor.value,'Pendente.');assert.ok(e.all().some(n=>n.textContent.includes('outro painel')));assert.equal(e.button('s','copy').hidden,false);
 });
 test('setas enfileiram todos os cliques de 5 segundos, sem geração nem stop',async()=>{
  const initial=state();initial.jobs[0].controls.seek=true;initial.jobs[0].progress.availableEnd=30;const e=fixture({initial});await e.view.ready;await Promise.all([e.view.seekWords(1),e.view.seekWords(1),e.view.seekWords(-1)]);assert.deepEqual(e.requests.filter(m=>m.type==='HUD_GLOBAL_COMMAND').map(m=>m.payload),[{jobId:'tts-one',action:'seek',deltaSeconds:5},{jobId:'tts-one',action:'seek',deltaSeconds:5},{jobId:'tts-one',action:'seek',deltaSeconds:-5}]);
 });
 test('cada cartão TTS e janela contém transporte próprio, sem aumentar cabeçalho ou controlar STT',async()=>{
  const initial=state();initial.jobs[0].controls.seek=true;initial.jobs[0].progress={currentTime:12,duration:40,availableStart:0,availableEnd:40};
- for(const jobId of [undefined,'tts-one']){const e=fixture({initial,jobId});await e.view.ready;const actions=e.all(e.card('tts-one')).filter(n=>['previous','playPause','next','stop'].includes(n.dataset.action));assert.deepEqual(actions.map(n=>n.textContent),['⏪','⏸','⏩','■']);assert.ok(actions.every(n=>n.parentNode.className==='fm-global-actions'));await Promise.all([e.button('tts-one','previous').onclick(),e.button('tts-one','next').onclick()]);assert.deepEqual(e.requests.filter(m=>m.type==='HUD_GLOBAL_COMMAND').map(m=>m.payload),[{jobId:'tts-one',action:'seek',deltaSeconds:-5},{jobId:'tts-one',action:'seek',deltaSeconds:5}]);}
+ for(const jobId of [undefined,'tts-one']){const e=fixture({initial,jobId});await e.view.ready;const actions=e.all(e.card('tts-one')).filter(n=>['previous','playPause','next','stop'].includes(n.dataset.action));assert.deepEqual(actions.map(n=>n.textContent),['⏪','⏸','⏩','■']);assert.ok(actions.every(n=>n.parentNode.className.includes('fm-global-task-transport')));await Promise.all([e.button('tts-one','previous').onclick(),e.button('tts-one','next').onclick()]);assert.deepEqual(e.requests.filter(m=>m.type==='HUD_GLOBAL_COMMAND').map(m=>m.payload),[{jobId:'tts-one',action:'seek',deltaSeconds:-5},{jobId:'tts-one',action:'seek',deltaSeconds:5}]);}
  const e=fixture({initial});await e.view.ready;assert.ok(['previous','playPause','next'].every(action=>e.button('stt-two',action).hidden));assert.deepEqual(e.find(n=>n.className==='fm-global-player-buttons').children.slice(0,3).map(n=>n.textContent),['⏪','⏸','⏩']);
 });
 test('toggle individual espera ACK, não altera ícone otimista nem duplica comando em voo',async()=>{
  let release;const e=fixture({send:message=>message.type==='HUD_GLOBAL_COMMAND'?new Promise(r=>release=r):Promise.resolve({success:true,state:state()})});await e.view.ready;const button=e.button('tts-one','playPause'),pending=button.onclick();await new Promise(r=>setImmediate(r));assert.equal(button.textContent,'⏸');assert.equal(button.disabled,true);await button.onclick();assert.equal(e.requests.filter(m=>m.type==='HUD_GLOBAL_COMMAND').length,1);release({success:false,error:'Player não confirmou.'});await pending;assert.equal(button.textContent,'⏸');assert.equal(button.disabled,false);
 });
-test('HUD minimizado mantém os mesmos três botões globais acessíveis, sem duplicar handlers',async()=>{
- const d=dom(),mini=d.doc.createElement('div'),requests=[];d.container.append(mini);const view=GlobalHud.mount(d.container,{embedded:true,compactControls:mini,send:async message=>{requests.push(message);return{success:true,state:state()};}});await view.ready;
- const toggle=d.find(n=>n.dataset.action==='toggle');view.update({...state(2),minimized:true});assert.equal(mini.hidden,false);assert.deepEqual(mini.children.map(n=>n.textContent),['◀◀','⏸','▶▶']);assert.equal(mini.children[1],toggle);await toggle.onclick();assert.equal(requests.at(-1).type,'HUD_GLOBAL_TOGGLE');assert.deepEqual(requests.at(-1).payload,{action:'pause',jobId:'tts-one'});
- view.update({...state(3),minimized:false});assert.equal(mini.hidden,true);assert.equal(mini.children.length,0);assert.equal(toggle.parentNode.className,'fm-global-player-buttons');assert.equal(d.all().filter(n=>n.dataset.action==='toggle').length,1);view.destroy();
+test('transporte não ressintetiza uma reprodução encerrada sem PCM',async()=>{
+ for(const status of ['completed','cancelled','error']){
+  const initial={...state(),jobs:[{...state().jobs[0],status,controls:{play:true,copy:true}}]},e=fixture({initial});await e.view.ready;
+  const toggle=e.button('tts-one','playPause');assert.equal(toggle.disabled,true);assert.match(toggle.title,/não gera áudio novamente/);
+  const count=e.requests.length;await toggle.onclick();assert.equal(e.requests.length,count);e.view.destroy();
+ }
 });
+test('barra Glass diferencia Play e Pause sem despachar comandos duplicados',async()=>{
+ const d=dom(),mini=d.doc.createElement('div'),pause=d.doc.createElement('button'),requests=[];
+ pause.id='ext-btn-pause-all';mini.append(pause);d.container.append(mini);
+ let current=state();
+ const view=GlobalHud.mount(d.container,{embedded:true,compactControls:mini,send:async message=>{
+  requests.push(message);
+  if(message.type==='HUD_GLOBAL_TOGGLE')current={...current,revision:current.revision+1,playback:{paused:message.payload.action==='pause'}};
+  return{success:true,state:current};
+ }});await view.ready;
+ const [play,split]=mini.children;
+ assert.equal(mini.hidden,false);assert.equal(mini.children.length,3);assert.equal(mini.children[2],pause);
+ assert.match(play.innerHTML,/<svg/);assert.equal(split.className,'ext-hud-split-control fm-hud-seek-split');
+ assert.deepEqual(split.children.filter(n=>n.dataset.action).map(n=>n.dataset.action),['previous','next']);
+ assert.equal(play.disabled,true);await play.onclick();assert.equal(requests.length,1);
+ await pause.onclick();assert.equal(pause.disabled,true);assert.equal(play.disabled,false);
+ await pause.onclick();await play.onclick();
+ assert.deepEqual(requests.filter(m=>m.type==='HUD_GLOBAL_TOGGLE').map(m=>m.payload),[{action:'pause'},{action:'resume'}]);
+ view.destroy();
+});
+
 test('perda de origem após inserção não cria alerta contraditório; prévia Options não é destino perdido',async()=>{
  const initial={...state(),jobs:[{jobId:'s',type:'STT',status:'completed',text:'Inserido.',originAvailable:false,insertion:{inserted:true},controls:{}},{jobId:'p',type:'STT',status:'completed',text:'Prévia.',origin:{page:'options.html'},insertion:{inserted:false,reason:'OPTIONS_PREVIEW'},controls:{}}]},e=fixture({initial});await e.view.ready;assert.ok(e.all().filter(n=>n.className==='fm-global-note').every(n=>!n.textContent.includes('inser')));
 });
@@ -192,8 +230,8 @@ test('reconexão por foco/visibility faz GET, rejeita revisão antiga e remove l
  const previous=global.chrome;global.chrome={runtime:{onMessage:{addListener:fn=>runtimeListeners.push(fn),removeListener:fn=>removed.push(fn)}}};let count=0;const view=GlobalHud.mount(d.container,{send:async()=>({success:true,state:state(++count)})});try{await view.ready;events.focus();await new Promise(r=>setImmediate(r));assert.equal(count,2);runtimeListeners[0]({type:'HUD_GLOBAL_STATE',state:state(8)});assert.equal(view.update(state(7)),false);events.visibilitychange();await new Promise(r=>setImmediate(r));assert.equal(count,3);view.destroy();assert.ok(removed.includes(runtimeListeners[0]));assert.ok(removed.includes('focus'));}finally{global.chrome=previous;}
 });
 test('wrapper minimizado oculta corpo inteiro, atualiza badge global e preserva posição',()=>{
- const vm=require('node:vm'),source=fs.readFileSync(require.resolve('../content.js'),'utf8'),context=vm.createContext({console,GlobalHud:{}});vm.runInContext(source.replace('__require("extension/src/content/entrypoint.ts");','globalThis.modules=__modules;'),context);
- const m={exports:{}};context.modules['extension/src/content/ui/hudController.ts'](m,m.exports,()=>({}));const hud=m.exports.hud,body={},badge={dataset:{}},button={setAttribute(){}},style={right:'33px',bottom:'44px'};hud.container={style,classList:{toggle(){}},querySelectorAll:()=>[body],querySelector:selector=>selector==='#ext-badge'?badge:button};hud.badgeElement=badge;
+ const vm=require('node:vm'),source=fs.readFileSync(require.resolve('../content.js'),'utf8'),context=vm.createContext({console,GlobalHud});vm.runInContext(source.replace('__require("extension/src/content/entrypoint.ts");','globalThis.modules=__modules;'),context);
+ const m={exports:{}};context.modules['extension/src/content/ui/hudController.ts'](m,m.exports,()=>({}));const hud=m.exports.hud,body={},badge={dataset:{},querySelector:()=>null},button={setAttribute(){}},style={right:'33px',bottom:'44px'};hud.container={style,classList:{toggle(){}},querySelectorAll:()=>[body],querySelector:selector=>selector==='#ext-badge'?badge:button};hud.badgeElement=badge;
  hud.applyGlobalState({...state(1),minimized:true});assert.equal(body.hidden,true);assert.equal(badge.textContent,'1 gravando · 1 narrando');hud.setStatus('idle','Mensagem local atrasada');assert.equal(badge.textContent,'1 gravando · 1 narrando');
  hud.applyGlobalState({...state(2),minimized:false,jobs:[]});assert.equal(body.hidden,false);assert.equal(badge.textContent,'Pronto');assert.deepEqual(style,{right:'33px',bottom:'44px'});hud.applyGlobalState({...state(1),minimized:true});assert.equal(body.hidden,false);
  const css=fs.readFileSync(require.resolve('../content.css'),'utf8');assert.match(css,/\.ext-hud-body\[hidden\]\{display:none!important\}/);assert.match(source,/ext-hud-body\[hidden\]/);
@@ -204,8 +242,16 @@ test('renderer não usa polling; contexto invalidado orienta F5 sem reenviar men
 test('minimização pertence só ao HUD: popup, opções e janela ignoram esse modo',async()=>{
  const initial={...state(),minimized:true,jobs:state().jobs.map(j=>({...j,collapsed:false}))};for(const surface of ['popup','options','task']){const d=dom(),view=GlobalHud.mount(d.container,{panel:true,surface,...(surface==='task'?{jobId:'tts-one'}:{}),send:async()=>({success:true,state:initial})});await view.ready;const root=d.find(n=>n.className==='fm-global-hud');assert.equal(root.dataset.minimized,'false');assert.equal(d.card('tts-one').children[3].hidden,false);assert.ok(d.find(n=>n.textContent==='Expandir').hidden);view.destroy();}
 });
-test('erro local anterior ao registro do job não desaparece no renderer global',()=>{
- const vm=require('node:vm'),source=fs.readFileSync(require.resolve('../content.js'),'utf8'),context=vm.createContext({console,GlobalHud:{}});vm.runInContext(source.replace('__require("extension/src/content/entrypoint.ts");','globalThis.modules=__modules;'),context);const m={exports:{}};context.modules['extension/src/content/ui/hudController.ts'](m,m.exports,()=>({}));const hud=m.exports.hud,notices=[];let revealed=false;hud.container={inert:true,classList:{remove:name=>{revealed=name==='hidden';}}};hud.globalRevision=1;hud.globalView={notice:text=>notices.push(text)};hud.show();assert.equal(revealed,true);assert.equal(hud.container.inert,false);hud.setStatus('idle','Falha no STT Live');hud.setTextPreview('Permissão do microfone negada.');assert.equal(notices.at(-1),'Permissão do microfone negada.');hud.setStatus('loading','Conectando ditado');assert.equal(notices.at(-1),'');
+test('erro local anterior ao registro do job fica no indicador até a próxima tentativa',()=>{
+ const vm=require('node:vm'),source=fs.readFileSync(require.resolve('../content.js'),'utf8');
+ const context=vm.createContext({console,GlobalHud:{},setTimeout:()=>1,clearTimeout(){}});
+ vm.runInContext(source.replace('__require("extension/src/content/entrypoint.ts");','globalThis.modules=__modules;'),context);
+ const m={exports:{}};context.modules['extension/src/content/ui/hudController.ts'](m,m.exports,()=>({}));const hud=m.exports.hud;
+ let revealed=false;hud.container={inert:true,classList:{remove:name=>{revealed=name==='hidden';}}};hud.globalRevision=1;
+ hud.show();assert.equal(revealed,true);assert.equal(hud.container.inert,false);
+ hud.setStatus('idle','Falha no STT Live');hud.setTextPreview('Permissão do microfone negada.');
+ assert.equal(hud.railNotices.get('legacy').text,'Permissão do microfone negada.');
+ hud.setStatus('loading','Conectando ditado');assert.equal(hud.railNotices.has('legacy'),false);
 });
 
 test('cards TTS/STT têm volume individual; transporte local não envia toggle global',async()=>{
@@ -213,7 +259,7 @@ test('cards TTS/STT têm volume individual; transporte local não envia toggle g
  const slider=e.all(e.card('stt-two')).find(n=>n.dataset.cardControl==='volume');assert.equal(slider.value,'0.25');slider.value='.45';await slider.oninput();assert.deepEqual(e.requests.at(-1).payload,{jobId:'stt-two',requestId:'stt-audio',action:'set',volume:.45});await e.button('stt-two','playPause').onclick();assert.deepEqual(e.requests.at(-1).payload,{jobId:'stt-two',requestId:'stt-audio',action:'resume'});assert.ok(!e.requests.some(m=>m.type==='HUD_GLOBAL_TOGGLE'));
 });
 test('HUD e popup espelham Play/Pause; fechar as views não manda Pause nem Stop',async()=>{
- let current=state(),views=[];const send=async message=>{if(message.type==='HUD_GLOBAL_TOGGLE'){current={...current,revision:current.revision+1,jobs:current.jobs.map(j=>j.jobId==='tts-one'?{...j,status:message.payload.action==='pause'?'paused':'playing'}:{...j,status:j.type==='TTS'?'completed':j.status})};views.forEach(v=>v.view.update(current));}return{success:true,state:current};};const hud=fixture({send}),popup=fixture({send});views=[hud,popup];await Promise.all(views.map(e=>e.view.ready));
+ let current=state(),views=[];const send=async message=>{if(message.type==='HUD_GLOBAL_TOGGLE'){current={...current,revision:current.revision+1,playback:{paused:message.payload.action==='pause'},jobs:current.jobs.map(j=>j.jobId==='tts-one'?{...j,status:message.payload.action==='pause'?'paused':'playing'}:{...j,status:j.type==='TTS'?'completed':j.status})};views.forEach(v=>v.view.update(current));}return{success:true,state:current};};const hud=fixture({send}),popup=fixture({send});views=[hud,popup];await Promise.all(views.map(e=>e.view.ready));
  await hud.find(n=>n.dataset.action==='toggle').onclick();assert.equal(popup.find(n=>n.dataset.action==='toggle').textContent,'▶');await popup.find(n=>n.dataset.action==='toggle').onclick();assert.equal(hud.find(n=>n.dataset.action==='toggle').textContent,'⏸');const counts=views.map(e=>e.requests.length);views.forEach(e=>e.view.destroy());assert.deepEqual(views.map(e=>e.requests.length),counts);assert.ok(!views.some(e=>e.requests.some(m=>m.payload?.action==='stop')));
 });
 
@@ -233,38 +279,99 @@ test('HUD reúne parcial/final sem perder estados, mantém chips zero e detalhes
 test('HUD recolhido expõe aviso que revela a tarefa por comando real e preserva falhas raras',async()=>{
  const job={jobId:'warning',type:'STT',status:'error',collapsed:true,originAvailable:false,text:'Recuperável.',warning:'Aviso de captura.',error:'Falha de inserção.',historyStatus:'failed',capacityWarning:true,incomplete:true,insertion:{inserted:false,reason:'MANUAL_EDIT_PRESERVED'},controls:{copy:true,remove:true}};
  let initial={revision:1,visible:true,jobs:[job]};const e=fixture({initial,embedded:true,send:async m=>{if(m.payload?.action==='collapse')initial={...initial,revision:2,jobs:[{...job,collapsed:false}]};return{success:true,state:initial};}});await e.view.ready;
- const alert=e.button('warning','alert');assert.equal(alert.hidden,false);for(const text of ['Aviso de captura','Resultado incompleto','histórico','orçamento','Destino original','Edição manual preservada'])assert.ok(alert.title.includes(text),text);
+ const alert=e.button('warning','alert');assert.equal(alert.hidden,false);assert.equal(alert.title,'Exibir detalhes da tarefa');
+ const card=e.card('warning'),details=e.all(card).find(n=>n.tagName==='DETAILS'),note=e.all(details).find(n=>n.className==='fm-global-note');
+ assert.equal(card.dataset.issue,'error');
+ for(const text of ['Aviso de captura','Resultado incompleto','histórico','orçamento','Destino original','Edição manual preservada'])assert.ok(note.textContent.includes(text),text);
  await alert.onclick();assert.deepEqual(e.requests.at(-1).payload,{jobId:'warning',action:'collapse',collapsed:false});assert.equal(e.card('warning').dataset.collapsed,'false');e.view.destroy();
 });
 
-test('nova composição e skin do HUD não alteram markup ou CSS das outras superfícies',async()=>{
- const d=dom(),popup=GlobalHud.mount(d.container,{surface:'popup',panel:true,send:async()=>({success:true,state:state()})});await popup.ready;
- assert.equal(d.find(n=>n.className==='fm-hud-transcript'),undefined);assert.equal(d.find(n=>n.className==='fm-hud-metrics'),undefined);assert.ok(d.find(n=>n.tagName==='STYLE').textContent.includes('fm-glass-sweep'));
- const e=fixture({embedded:true});await e.view.ready;assert.ok(!e.find(n=>n.tagName==='STYLE').textContent.includes('fm-glass-sweep'));assert.equal(e.find(n=>n.className==='fm-global-hud').dataset.surface,'hud');const t=fixture({embedded:true,initial:{revision:1,visible:true,jobs:[{...state().jobs[0],microphoneReleased:false}]}});await t.view.ready;assert.equal(t.find(n=>n.dataset.field==='microphoneReleased'),undefined);t.view.destroy();popup.destroy();e.view.destroy();
-});
-test('onda inferior só anima com sinal TTS efetivo; origem fica nos detalhes',async()=>{
- const initial={...state(),jobs:[{...state().jobs[0],progress:{outputActive:true,signalActive:true,contextState:'running',workletPaused:false,outputMuted:false}}]},e=fixture({initial,embedded:true});await e.view.ready;
- const wave=e.find(n=>n.className==='fm-hud-task-wave');assert.equal(wave.dataset.active,'true');assert.equal(e.find(n=>n.className==='fm-global-origin').hidden,true);assert.equal(e.find(n=>n.dataset.field==='origin').textContent,'Origem: aba 4');
- for(const patch of [{signalActive:false},{outputMuted:true},{workletPaused:true},{contextState:'suspended'},{outputActive:false}]){e.view.update({...initial,revision:++initial.revision,jobs:[{...initial.jobs[0],progress:{...initial.jobs[0].progress,...patch}}]});assert.equal(wave.dataset.active,'false');}
+test('alerta ! da tarefa recolhida mostra a falha PCM exata sem misturar avisos de outros jobs',async()=>{
+ const pcm={jobId:'pcm-error',type:'STT',status:'error',collapsed:true,error:'PCM enviado ao Gemini sem transcrição conclusiva.',incomplete:true,controls:{copy:true,remove:true}};
+ const other={jobId:'other-error',type:'STT',status:'error',collapsed:false,error:'Falha de rede independente.',controls:{copy:true,remove:true}};
+ let initial={revision:1,visible:true,jobs:[pcm,other]};
+ const e=fixture({initial,embedded:true,send:async message=>{
+  if(message.payload?.action==='collapse')initial={...initial,revision:2,jobs:[{...pcm,collapsed:false},other]};
+  return{success:true,state:initial};
+ }});await e.view.ready;
+ const alert=e.button('pcm-error','alert');
+ assert.equal(alert.hidden,false);
+ assert.equal(alert.title,'Exibir detalhes da tarefa');
+ await alert.onclick();
+ assert.equal(e.card('pcm-error').dataset.collapsed,'false');
+ const note=id=>e.all(e.card(id)).find(node=>node.className==='fm-global-note');
+ assert.match(note('pcm-error').textContent,/PCM enviado ao Gemini sem transcrição conclusiva/);
+ assert.match(note('other-error').textContent,/Falha de rede independente/);
+ assert.doesNotMatch(note('other-error').textContent,/PCM enviado ao Gemini/);
+ e.view.destroy();
 });
 
-test('waveforms e pacotes pertencem ao card e respeitam recolhimento e estado individual',async()=>{
- const initial={...state(),jobs:[{...state().jobs[1],collapsed:false,captureTelemetry:{confirmed:true},progress:{capturedChunks:24,forwardedChunks:12,pendingChunks:0,blocks:2,totalBlocks:3,completedBlocks:1}},{...state().jobs[0],collapsed:false,progress:{outputActive:false,signalActive:false}}]},e=fixture({initial,embedded:true});await e.view.ready;
- const wave=id=>e.card(id).children.find(n=>n.className==='fm-hud-task-wave');
- const a=wave('stt-two'),b=wave('tts-one');assert.equal(e.card('stt-two').children[0],a);assert.equal(a.hidden,false);assert.equal(a.dataset.active,'true');assert.equal(b.dataset.active,'false');
- const packet=e.find(n=>n.dataset.field==='capturedChunks');assert.equal(packet.textContent,'24');assert.equal(packet.parentNode.className,'fm-global-progress fm-hud-chips');assert.equal(packet.attributes['aria-label'],'Pacotes capturados: 24');assert.equal(e.find(n=>n.dataset.field==='blocks').textContent,'2');
- e.view.update({...initial,revision:2,jobs:initial.jobs.map(j=>({...j,collapsed:j.jobId==='stt-two'}))});assert.equal(a.hidden,true);assert.equal(a.dataset.active,'false');
- e.view.update({...initial,revision:3,minimized:true});assert.equal(a.hidden,true);assert.equal(b.hidden,true);
- e.view.update({...initial,revision:4,jobs:[{...initial.jobs[0],captureTelemetry:{confirmed:false}},initial.jobs[1]]});assert.equal(a.hidden,false);assert.equal(a.dataset.active,'false');
- e.view.update({...initial,revision:5,jobs:[{...initial.jobs[0],status:'completed',microphoneReleased:true},initial.jobs[1]]});assert.equal(a.dataset.active,'false');
+test('transcrição permanece própria do HUD e detalhes ficam disponíveis nas outras superfícies',async()=>{
+ const d=dom(),popup=GlobalHud.mount(d.container,{surface:'popup',panel:true,send:async()=>({success:true,state:state()})});await popup.ready;
+ assert.equal(d.find(n=>n.className==='fm-hud-transcript'),undefined);assert.ok(d.find(n=>n.className==='fm-hud-metrics'));assert.ok(d.find(n=>n.tagName==='STYLE').textContent.includes('fm-glass-sweep'));
+ const e=fixture({embedded:true});await e.view.ready;assert.ok(!e.find(n=>n.tagName==='STYLE').textContent.includes('fm-glass-sweep'));assert.equal(e.find(n=>n.className==='fm-global-hud').dataset.surface,'hud');const t=fixture({embedded:true,initial:{revision:1,visible:true,jobs:[{...state().jobs[0],microphoneReleased:false}]}});await t.view.ready;assert.equal(t.find(n=>n.dataset.field==='microphoneReleased'),undefined);t.view.destroy();popup.destroy();e.view.destroy();
 });
-test('tipo da borda é exclusivo do HUD e outros tipos continuam neutros',async()=>{
- for(const [raw,kind]of [[{type:'TTS'},'narration'],[{type:'STT'},'dictation'],[{type:'TTS',source:'lens'},'lens'],[{type:'TTS',manual:true},'neutral'],[{type:'TTS',source:'translation'},'neutral']]){
-  const initial={...state(),jobs:[{...state().jobs[0],...raw}]},hud=fixture({initial,embedded:true});await hud.view.ready;assert.equal(hud.card('tts-one').dataset.taskType,kind);hud.view.destroy();
-  const panel=fixture({initial});await panel.view.ready;assert.equal(panel.card('tts-one').dataset.taskType,undefined);panel.view.destroy();
+function visualFixture(t){
+ const prior=globalThis.FalaMermoVisual;
+ const sandbox={GlobalHud,addEventListener(){},performance};
+ sandbox.window=sandbox;
+ vm.runInNewContext(fs.readFileSync(require.resolve('../falamermo-animation-adapter.js'),'utf8'),sandbox);
+ const rendered=new Map();
+ globalThis.FalaMermoVisual={...sandbox.FalaMermoVisual,mount(canvas,state){
+   rendered.set(canvas,state);return {setState(next){rendered.set(canvas,next);},destroy(){rendered.delete(canvas);}};
+ }};
+ t.after(()=>{globalThis.FalaMermoVisual=prior;});
+ return rendered;
+}
+
+test('onda TTS troca de reatividade para standby quando falta sinal efetivo',async t=>{
+ const rendered=visualFixture(t);
+ const initial={...state(),jobs:[{...state().jobs[0],progress:{outputActive:true,signalActive:true,contextState:'running',workletPaused:false,outputMuted:false}}]},e=fixture({initial,embedded:true});await e.view.ready;
+ const canvas=e.find(n=>n.className==='fm-animation');assert.equal(rendered.get(canvas).active,true);assert.equal(e.find(n=>n.className==='fm-global-origin').hidden,true);assert.equal(e.find(n=>n.dataset.field==='origin').textContent,'Origem: aba 4');
+ for(const patch of [{signalActive:false},{outputMuted:true},{workletPaused:true},{contextState:'suspended'},{outputActive:false}]){
+  e.view.update({...initial,revision:++initial.revision,jobs:[{...initial.jobs[0],progress:{...initial.jobs[0].progress,...patch}}]});
+  assert.equal(rendered.get(canvas).active,false);
+  assert.equal(canvas.hidden,false);
+ }
+ e.view.destroy();
+});
+
+test('canvas preserva estado por tarefa e permanece visível no cartão recolhido',async t=>{
+ const rendered=visualFixture(t);
+ const initial={...state(),jobs:[{...state().jobs[1],collapsed:false,captureTelemetry:{confirmed:true},progress:{capturedChunks:24,forwardedChunks:12,pendingChunks:0,blocks:2,totalBlocks:3,completedBlocks:1}},{...state().jobs[0],collapsed:false,progress:{outputActive:false,signalActive:false}}]},e=fixture({initial,embedded:true});await e.view.ready;
+ const animation=id=>e.card(id).children.find(n=>n.className==='fm-animation');
+ const canvas=animation('stt-two'),b=animation('tts-one');
+ assert.equal(e.card('stt-two').children[0],canvas);assert.equal(canvas.hidden,false);assert.equal(rendered.get(canvas).active,true);assert.equal(rendered.get(b).active,false);
+ const packet=e.find(n=>n.dataset.field==='capturedChunks');assert.equal(packet.textContent,'24');assert.equal(packet.parentNode.className,'fm-global-progress fm-hud-chips');assert.equal(packet.attributes['aria-label'],'Pacotes capturados: 24');assert.equal(e.find(n=>n.dataset.field==='blocks').textContent,'2');
+ e.view.update({...initial,revision:2,jobs:initial.jobs.map(j=>({...j,collapsed:j.jobId==='stt-two'}))});
+ assert.equal(canvas.hidden,false);assert.equal(animation('stt-two'),canvas);assert.equal(rendered.get(canvas).variant,'collapsed');
+ e.view.update({...initial,revision:3,minimized:true});assert.equal(canvas.hidden,true);assert.equal(b.hidden,true);
+ e.view.update({...initial,revision:4,jobs:[{...initial.jobs[0],captureTelemetry:{confirmed:false}},initial.jobs[1]]});
+ assert.equal(canvas.hidden,false);assert.equal(rendered.get(canvas).active,false);
+ e.view.update({...initial,revision:5,jobs:[{...initial.jobs[0],status:'completed',microphoneReleased:true},initial.jobs[1]]});
+ assert.equal(rendered.get(canvas).active,false);
+ e.view.destroy();assert.equal(rendered.size,0);
+});
+
+test('as cinco identidades distinguem as fontes e se mantêm nas superfícies do HUD',async t=>{
+ const rendered=visualFixture(t);
+ for(const [raw,kind,animation]of [
+  [{type:'TTS'},'narration','tts'],[{type:'STT'},'dictation','stt'],
+  [{type:'TTS',source:'lens'},'lens','lens'],[{type:'TTS',source:'interpretation'},'interpret','interpret'],
+  [{type:'TTS',source:'translation'},'translate','translate'],[{type:'TTS',manual:true,status:'ready'},'neutral','tts'],
+ ]){
+  const initial={...state(),jobs:[{...state().jobs[0],...raw}]};
+  for(const embedded of [true,false]){
+   const e=fixture({initial,embedded});await e.view.ready;
+   const card=e.card('tts-one'),canvas=card.children.find(node=>node.className==='fm-animation');
+   assert.equal(card.dataset.taskType,kind);
+   assert.equal(rendered.get(canvas)?.type??null,animation);
+   e.view.destroy();
+  }
  }
 });
-test('tarefa flutuante usa Glass e ignora visibilidade, minimização e recolhimento do HUD',async()=>{
+test('tarefa flutuante usa Glass e ignora visibilidade, minimização e recolhimento do HUD',async t=>{
+ visualFixture(t);
  const initial={...state(),visible:false,minimized:true,jobs:state().jobs.map(j=>({...j,collapsed:true}))};const e=fixture({initial,embedded:true,taskOverlay:true,jobId:'tts-one'});await e.view.ready;
  const root=e.find(n=>n.className==='fm-global-hud'),card=e.card('tts-one');assert.equal(root.dataset.surface,'hud');assert.equal(root.hidden,false);assert.equal(card.dataset.collapsed,'false');assert.equal(card.children[0].hidden,false);assert.equal(e.button('tts-one','remove').hidden,true);assert.equal(e.all().filter(n=>n.dataset.jobId).length,1);assert.ok(!e.requests.some(m=>m.type==='HUD_GLOBAL_UI_SET'));
  assert.equal(await e.view.flush(),true);e.view.destroy();assert.ok(!e.requests.some(m=>m.payload?.action==='stop'||m.payload?.action==='remove'));
@@ -286,15 +393,19 @@ test('moldura compacta escolhe a execução mais recente, sem usar seleção, pa
  const jobs=[{jobId:'old',type:'STT',status:'recording',createdAt:1,hudStartedAt:1,updatedAt:1000},{jobId:'new',type:'TTS',status:'playing',createdAt:2,hudStartedAt:2},{jobId:'lens',type:'TTS',source:'lens',status:'analyzing',createdAt:3,hudStartedAt:3}];const before=structuredClone(jobs);
  assert.deepEqual(GlobalHud.activeBorder(jobs),{jobId:'lens',type:'lens',running:true});assert.deepEqual(jobs,before);
  jobs[2].status='paused';assert.equal(GlobalHud.activeBorder(jobs).jobId,'new');jobs[1].progress={workletPaused:true,contextState:'suspended'};assert.deepEqual(GlobalHud.activeBorder(jobs),{jobId:'old',type:'dictation',running:true});
+ jobs[0].capturePaused=true;assert.equal(GlobalHud.activeBorder(jobs).running,false);delete jobs[0].capturePaused;
  jobs[0].microphoneReleased=true;assert.deepEqual(GlobalHud.activeBorder(jobs),{jobId:'',type:'neutral',running:false});
  jobs[0].status='completed';jobs[0].narration={status:'playing',progress:{contextState:'running'}};jobs[0].hudStartedAt=4;jobs[2].status='analyzing';assert.equal(GlobalHud.activeBorder(jobs).jobId,'old','atividade reiniciada vence createdAt mais novo');
- assert.equal(GlobalHud.activeBorder([{jobId:'manual',type:'TTS',manual:true,status:'connecting'}]).type,'neutral');assert.equal(GlobalHud.activeBorder([{jobId:'translation',type:'TTS',source:'translation',status:'translating'}]).type,'neutral');
+ assert.equal(GlobalHud.activeBorder([{jobId:'manual',type:'TTS',manual:true,status:'connecting'}]).type,'neutral');assert.equal(GlobalHud.activeBorder([{jobId:'translation',type:'TTS',source:'translation',status:'translating'}]).type,'translate');
+ assert.equal(GlobalHud.activeBorder([{jobId:'interpretation',type:'TTS',source:'interpretation',status:'analyzing'}]).type,'interpret');
+ assert.equal(GlobalHud.activeBorder(jobs).type,'narration');
  for(const status of ['ready','completed','cancelled','error','paused','cancelling'])assert.equal(GlobalHud.activeBorder([{jobId:'inactive',type:'TTS',status}]).running,false,status);
 });
-test('parada global no HUD usa quadrado e mantém confirmação, acessibilidade e feedback',async()=>{
+test('parada global fica no popup com confirmação, acessibilidade e feedback',async()=>{
  const d=dom(),emergency=d.doc.createElement('div'),notice=d.doc.createElement('div');d.container.append(emergency,notice);let release;const response=new Promise(resolve=>release=resolve),requests=[];
- const view=GlobalHud.mount(d.container,{embedded:true,panicContainer:emergency,panicNotice:notice,send:async m=>{requests.push(m);return m.type==='HUD_GLOBAL_PANIC'?response:{success:true,state:state()};}});await view.ready;
- const button=d.find(n=>n.dataset.action==='panic');assert.equal(button.textContent,'■');assert.equal(button.attributes['aria-label'],'Parar todas as operações');const pending=button.onclick({stopPropagation(){}});assert.equal(button.attributes['aria-busy'],'true');assert.equal(notice.textContent,'Encerrando operações…');
+ const embedded=GlobalHud.mount(d.container,{embedded:true,panicContainer:emergency,send:async()=>({success:true,state:state()})});await embedded.ready;assert.equal(d.find(n=>n.dataset.action==='panic'),undefined);embedded.destroy();
+ const view=GlobalHud.mount(d.container,{surface:'popup',panicNotice:notice,send:async m=>{requests.push(m);return m.type==='HUD_GLOBAL_PANIC'?response:{success:true,state:state()};}});await view.ready;
+ const button=d.find(n=>n.dataset.action==='panic');assert.equal(button.textContent,'🛑');assert.equal(button.attributes['aria-label'],'Parar todas as operações');const pending=button.onclick({stopPropagation(){}});assert.equal(button.attributes['aria-busy'],'true');assert.equal(notice.textContent,'Encerrando operações…');
  release({success:true,remoteStopped:true,state:{...state(2),jobs:[]}});await pending;assert.equal(button.attributes['aria-busy'],'false');assert.equal(notice.textContent,'');assert.equal(requests.filter(m=>m.type==='HUD_GLOBAL_PANIC').length,1);view.destroy();
  const panel=fixture();await panel.view.ready;assert.equal(panel.find(n=>n.dataset.action==='panic')?.textContent??'🛑','🛑');panel.view.destroy();
 });

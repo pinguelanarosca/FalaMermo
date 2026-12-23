@@ -9,7 +9,24 @@ function createBundle(file = 'background.js', raw = {}, failures = 0) {
     const source = file === 'background.js' ? require('./load-background.cjs')(path.join(bundleRoot,file)) : fs.readFileSync(path.join(bundleRoot,file),'utf8');
     const entry = file === 'background.js' ? '__require("extension/src/background/index.ts");' : '__require("extension/src/content/entrypoint.ts");';
     const stored = structuredClone(raw);
-    const trace = { reads: [], writes: [], requests: [], captures: 0, serializations: 0, failRead: false };
+    const trace = { reads: [], writes: [], requests: [], live: [], captures: 0, serializations: 0, failRead: false };
+    class WebSocket {
+        readyState = 0;
+        constructor(url) {
+            this.connection = {key: new URL(url).searchParams.get('key')};
+            trace.live.push(this.connection);
+            queueMicrotask(() => { this.readyState = 1; this.onopen?.(); });
+        }
+        send(raw) {
+            const packet = JSON.parse(raw);
+            Object.assign(this.connection, packet);
+            const reply = packet.setup ? {setupComplete: {}} : {serverContent: {
+                outputTranscription: {text: 'Recibo simulado.'}, turnComplete: true, interactionStatus: 'IDLE',
+            }};
+            queueMicrotask(() => this.onmessage?.({data: JSON.stringify(reply)}));
+        }
+        close() { this.readyState = 3; }
+    }
     const session={};
     const chrome = { runtime: {getURL:file=>'chrome-extension://test/'+file,sendMessage:async()=>({success:true})},offscreen:{hasDocument:async()=>false}, tabs: { async get(id) { return { id, active: true, windowId: 7 }; }, async captureVisibleTab(windowId) { assert.equal(windowId, 7); trace.captures++; return 'data:image/jpeg;base64,aW1hZ2Vt'; } }, storage: {session:{get:async key=>({[key]:session[key]}),set:async values=>Object.assign(session,values)}, local: {
         get(keys, callback) {
@@ -32,7 +49,7 @@ function createBundle(file = 'background.js', raw = {}, failures = 0) {
         },
     } } };
     const context = vm.createContext({
-        Buffer, AbortController, structuredClone, setTimeout, clearTimeout, chrome,
+        Buffer, AbortController, TextDecoder, WebSocket, structuredClone, setTimeout, clearTimeout, chrome,
         console: { log() {}, warn() {}, error() {} },
         JSON: { parse: JSON.parse, stringify(value) { if (value?.contents) trace.serializations++; return JSON.stringify(value); } },
         async fetch(url, options) {
@@ -138,18 +155,20 @@ test('TTS Live encaminha uma vez texto e chaves, sem requisição unary', async 
 });
 
 test('popup monta painel compartilhado sem injetar scripts nem iniciar ações na página', async () => {
-    const elements = Object.fromEntries(['agent', 'notice', 'status', 'read', 'dictate', 'hud', 'settings', 'hud-transparency', 'hud-transparency-value', 'hud-content-transparency', 'hud-content-transparency-value'].map(id => [id, { value: 'narrator', append() {}, setAttribute() {} }]));
+    const elements = Object.fromEntries(['status', 'read', 'dictate', 'popup-tools', 'globalTasks', 'settings', 'hud-transparency', 'hud-transparency-value', 'hud-content-transparency', 'hud-content-transparency-value'].map(id => [id, { value: 'narrator', append() {}, replaceChildren() {}, setAttribute() {} }]));
     const trace = { waits: 0, sends: 0, reads: [] };
-    elements.status.textContent='Pronto'; // Estado inicial definido pelo popup.html.
+    const track={children:[],addEventListener(){}};
+    elements['popup-agents']={querySelector:()=>track,querySelectorAll:()=>[]};
+    elements.status.textContent='';
     const context = vm.createContext({
-        document: { querySelector: selector => elements[selector.slice(1)], createElement: () => ({ append() {} }) },
-        Option: function() {},
-        GlobalHud:{mount:()=>({update(){},destroy(){}})},window:{addEventListener(){}},
+        document: { documentElement: { style: { setProperty() {} } }, querySelector: selector => elements[selector.slice(1)], createElement: () => ({ append() {} }) },
+        Option: function() {},PopupShortcuts:{mount:()=>()=>{}},
+        GlobalHud:{AGENTS:[['narrator','Narrador Fluido']]},PopupControls:{mount:()=>({destroy(){}})},window:{addEventListener(){}},
         setTimeout(callback) { trace.waits++; callback(); },
         chrome: {
             storage: { local: { async get(keys) { trace.reads.push(Array.from(keys)); return { api: { apiKey: 'fake-key' }, agents: { customAgents: [], activeAgentId: 'narrator' } }; } }, onChanged: { addListener() {} } },
             tabs: { async query() { return [{ id: 1, url: 'https://example.test' }]; }, async sendMessage() { if (++trace.sends === 1) throw new Error('Script ausente'); } },
-            scripting: { async insertCSS() {}, async executeScript() {} }, runtime: {onMessage:{addListener(){},removeListener(){}},openOptionsPage() {} },
+            scripting: { async insertCSS() {}, async executeScript() {} }, runtime: {async sendMessage(message){assert.equal(message.type,'AGENT_SELECTION_GET');return{success:true,agents:[]};},onMessage:{addListener(){},removeListener(){}},openOptionsPage() {} },
         },
     });
     vm.runInContext(fs.readFileSync(path.join(bundleRoot, 'popup.js'), 'utf8'), context);
@@ -158,8 +177,8 @@ test('popup monta painel compartilhado sem injetar scripts nem iniciar ações n
     assert.equal(elements.dictate.onclick, undefined);
     assert.equal(trace.sends, 0);
     assert.equal(trace.waits, 0);
-    assert.equal(elements.status.textContent, 'Pronto');
-    assert.deepEqual(trace.reads[0], ['api', 'agents', 'hudTransparency', 'hudContentTransparency']);
+    assert.equal(elements.status.textContent, '');
+    assert.deepEqual(trace.reads, [['hudTransparency', 'hudContentTransparency']]);
 });
 
 test('STT unary legado fica desativado por padrão', async () => {
@@ -169,10 +188,9 @@ test('STT unary legado fica desativado por padrão', async () => {
     assert.equal(response.success, false);
     assert.equal(env.trace.requests.length, 0);
 });
-for (const type of ['LENS_ANALYZE_REQUEST']) {
-    test(`${type}: visão e narração leem configuração uma vez por etapa e preservam a persona`, async () => {
+    test('Lens captura uma vez, envia o recorte via Live e retorna texto sem narração quando desativada', async () => {
         const env = createBundle('background.js', {
-            api: { apiKey: 'fake-primary', apiKeys: ['fake-tts-only'] },
+            api: { apiKey: 'fake-primary', apiKeys: ['fake-configured'] },
             agents: { customAgents: [{
                 metadata: { id: 'custom-original' },
                 instructions: { sttFormattingInstruction: 'Mantenha meus termos.', lensInspectionInstruction: 'Descreva as legendas.' },
@@ -181,20 +199,19 @@ for (const type of ['LENS_ANALYZE_REQUEST']) {
         });
         env.overrides['extension/src/services/backgroundPlayback.ts']={hasDocument:async()=>false,handlePlaybackCommand:async()=>({success:true})};
         const router = env.load('extension/src/background/messageRouter.ts');
-        const response = await router.handleExtensionMessage({ type, payload: {
-            agentId: 'custom-original', audioBase64: 'YXVkaW8=', mimeType: 'audio/webm;codecs=opus',
-        } }, type === 'LENS_ANALYZE_REQUEST' ? { tab: { id: 1 } } : {});
+        const response = await router.handleExtensionMessage({ type: 'LENS_ANALYZE_REQUEST', payload: {
+            agentId: 'custom-original', mode: 'interpret', narrate: false,
+        } }, { tab: { id: 1 } });
         assert.equal(response.success, true);
-        assert.equal(env.trace.requests.length, 1);
-        const request = env.trace.requests[0];
-        assert.equal(request.modelId, 'gemini-3.1-flash-lite');
-        assert.equal(request.key, 'fake-tts-only');
-        assert.equal(env.trace.reads.filter(keys => keys.includes('api') && !keys.includes('audio')).length, 1);
+        assert.equal(response.data, 'Recibo simulado.');
+        assert.equal(env.trace.requests.length, 0);
+        assert.equal(env.trace.captures, 1);
+        assert.equal(env.trace.live.length, 1);
+        const [connection] = env.trace.live;
+        assert.equal(connection.key, 'fake-configured');
+        assert.equal(connection.setup.model, 'models/gemini-3.8-live-extended-thinking');
+        const [image, instruction] = connection.clientContent.turns[0].parts;
+        assert.deepEqual(image.inlineData, {mimeType: 'image/jpeg', data: 'aW1hZ2Vt'});
+        assert.match(instruction.text, /Descreva as legendas\./);
         assert.equal(env.trace.reads.filter(keys => keys.includes('api') && keys.includes('audio')).length, 1);
-        const parts = request.body.contents[0].parts;
-        assert.equal(request.body.systemInstruction.parts[0].text,require('../live-config.js').LITERAL_SELECTION_OCR);
-        assert.equal(parts[0].inlineData.mimeType,'image/jpeg');assert.ok(parts[0].inlineData.data);assert.equal(parts.some(part=>part.text),false);
-        assert.equal(env.trace.captures, type === 'LENS_ANALYZE_REQUEST' ? 1 : 0);
-        assert.equal(env.stored.history.recentItems[0].agentId, 'custom-original');
     });
-}

@@ -27,6 +27,12 @@ module.exports = async ({call,worker,content,evaluate,waitFor,offscreen,locate,b
         controller.resamplePcm16=(...args)=>{
             const pcm=resample(...args);
             globalThis.fixtureCanonical?.push(pcm);
+            const converter=controller.liveCapture?.resampler;
+            if(converter&&!converter.fixtureWrapped){
+                const finish=converter.finish.bind(converter);
+                converter.finish=()=>{const tail=finish();globalThis.fixtureCanonical?.push(tail);return tail;};
+                converter.fixtureWrapped=true;
+            }
             return pcm;
         };
         globalThis.fixtureInject=async (b64, count, drain=true, final=false)=>{
@@ -316,28 +322,19 @@ module.exports = async ({call,worker,content,evaluate,waitFor,offscreen,locate,b
     await prepare(true);
     const manual=await begin({hybrid:true});
     await speech();
-    await waitFor('PCM aceito antes de trocar',()=>content('fixtureStt.liveCapture.metrics.ackBytes>0'));
-    const switchingOptions=await target(base+'options.html');
-    await waitFor('seletor RMS pronto',()=>evaluate(switchingOptions.session,
-        'typeof document.querySelector("#sttVadDetector")?.onchange==="function"'));
-    await call('Page.bringToFront',{},page.session);
+    await waitFor('PCM aceito antes de gravar a preferência legada',()=>content('fixtureStt.liveCapture.metrics.ackBytes>0'));
     await content(`globalThis.fixtureVadHook=(message,send)=>message.type==='STT_LOCAL_VAD'&&message.payload.operation==='analyze'?
         send(message).then(result=>new Promise(resolve=>globalThis.fixtureLateAck=()=>resolve(result))):send(message)`);
     await inject(fixtures[0],1,false);
     await waitFor('ACK local retido',()=>content('typeof fixtureLateAck==="function"'));
-    await evaluate(switchingOptions.session,`(() => {
-        const field=document.querySelector('#sttVadDetector');
-        field.value='rms';field.dispatchEvent(new Event('change',{bubbles:true}));
-    })()`);
-    await waitFor('rollback manual',()=>content('fixtureStt.liveCapture.vad.metrics.fallback==="manual"'));
-    await call('Target.closeTarget',{targetId:switchingOptions.targetId});
-    await call('Page.bringToFront',{},page.session);
+    await fromWorker('chrome.storage.local.set({sttVadDetector:"rms"})');
     await content('fixtureLateAck();fixtureVadHook=null');
     await speech();
+    assert.equal((await snapshot()).mode,'hybrid');
     const switched=await finish(manual);
     results.manual={...await checks(manual.audio),stats:switched};
-    assert.equal(switched.metrics.fallback,'manual');
-    console.log('VAD: rollback manual e ACK tardio, sem replay');
+    assert.equal(switched.metrics.fallback,undefined);
+    console.log('VAD: preferência RMS legada e ACK tardio preservam o híbrido');
 
     await cleanOffscreen();
     await prepare(true);
@@ -368,17 +365,16 @@ module.exports = async ({call,worker,content,evaluate,waitFor,offscreen,locate,b
     await speech();
     await inject(zero,10);
     const atPause=await snapshot();
-    if(process.env.FALAMERMO_VAD_REAL_PAUSE)await content('fixturePaced=true');
     const pauseStarted=performance.now();
-    for(let i=0;i<20;i++)await inject(zero,30);
+    await inject(zero,20);
     const pauseWallMs=performance.now()-pauseStarted;
     await content('fixturePaced=false');
     const duringPause=await snapshot();
     assert.equal(duringPause.sequence,atPause.sequence);
-    assert.equal(duringPause.captureSamples-atPause.captureSamples,960000);
+    assert.equal(duringPause.captureSamples-atPause.captureSamples,32000);
     const pauseClassified=duringPause.metrics.classified-atPause.metrics.classified;
     assert.equal(duringPause.mode,'hybrid',JSON.stringify(duringPause));
-    assert.equal(pauseClassified,600);
+    assert.equal(pauseClassified,20);
 
     const send=(type,payload)=>content(`chrome.runtime.sendMessage(${JSON.stringify({type,payload})})`);
     const task=await send('HUD_GLOBAL_CREATE');
@@ -397,6 +393,7 @@ module.exports = async ({call,worker,content,evaluate,waitFor,offscreen,locate,b
     assert.ok(afterPlayback.currentTime>beforePlayback.currentTime);
     assert.equal((await job(narration)).status,'playing');
     const pauseResult=await finish(pause);
+    assert.equal(await content('!fixtureStt.liveCapture&&fixtureVadPrevious.stream.getAudioTracks()[0].readyState==="ended"'),true);
     assert.equal(pauseResult.metrics.fallback,undefined,JSON.stringify(pauseResult));
     assert.equal(pauseResult.transport.ackBytes,pauseResult.transport.queuedBytes);
     results.pauseAndTts={pauseSamples:duringPause.captureSamples-atPause.captureSamples,
@@ -405,25 +402,34 @@ module.exports = async ({call,worker,content,evaluate,waitFor,offscreen,locate,b
         fallback:pauseResult.metrics.fallback||null,fallbackAt:pauseResult.metrics.fallbackAt||null,
         ...await checks(pause.audio)};
     assert.equal(results.pauseAndTts.blocks,2);
+    const nextDictation=await begin({hybrid:true});
+    assert.notEqual(nextDictation.id,pause.id);
+    await speech();await finish(nextDictation);
     await send('HUD_GLOBAL_COMMAND',{jobId:narration,action:'stop'});
     await status(narration,'cancelled');
     save();
-    console.log('VAD: 60 s de PCM silencioso, retomada e TTS concorrente',results.pauseAndTts.fallback);
+    console.log('VAD: silêncio natural, Stop definitivo e novo ditado com TTS concorrente',results.pauseAndTts.fallback);
 
     await cleanOffscreen();
     await prepare(true);
     const deadline=await begin({hybrid:true});
     await speech();
-    await content(`globalThis.fixtureVadHook=(message,send)=>message.type==='STT_LOCAL_VAD'&&message.payload.operation==='analyze'?
-        send(message).then(result=>new Promise(resolve=>setTimeout(()=>resolve(result),150))):send(message)`);
+    await content(`globalThis.fixtureDelayVadOnce=true;
+        globalThis.fixtureVadHook=(message,send)=>{
+            if(message.type!=='STT_LOCAL_VAD'||message.payload.operation!=='analyze'||!fixtureDelayVadOnce)return send(message);
+            fixtureDelayVadOnce=false;
+            return send(message).then(result=>new Promise(resolve=>setTimeout(()=>resolve(result),1800)));
+        }`);
     await inject(tone);
     const timedOut=await snapshot();
     assert.equal(timedOut.metrics.fallback,'deadline');
+    assert.equal(timedOut.mode,'hybrid');
+    assert.equal(timedOut.metrics.recoveries,1);
     await content('fixtureVadHook=null');
     await inject(tone);
     const deadlineResult=await finish(deadline);
     results.deadline={fallbackAt:timedOut.metrics.fallbackAt,stats:deadlineResult,...await checks(deadline.audio)};
-    console.log('VAD: prazo local excedido, retorno para RMS, PCM e ACK íntegros');
+    console.log('VAD: prazo local excedido, híbrido recuperado e PCM íntegro');
 
     results.transportAck=[];
     for(const delivered of [false,true]){

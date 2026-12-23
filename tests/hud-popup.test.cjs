@@ -18,10 +18,10 @@ test('alternância serializada pertence à aba informada pelo roteador e preserv
 test('transparência altera somente dois fundos estruturais, sem blur ou materiais funcionais',()=>{
  const hud=controller(),values=new Map();hud.container={style:{setProperty:(key,value)=>values.set(key,value)},dataset:{}};
  hud.applyTransparency(undefined);assert.equal(hud.container.dataset.transparency,'50');assert.equal(Number(values.get('--hud-panel-alpha')),.49);assert.equal(Number(values.get('--hud-rail-alpha')),.44);
- hud.applyTransparency(0);for(const value of values.values())assert.ok(Number(value)>.9);
- hud.applyTransparency(100);for(const value of values.values())assert.ok(Number(value)>0&&Number(value)<=.04);
+ hud.applyTransparency(0);for(const value of values.values())assert.equal(Number(value),0);
+ hud.applyTransparency(100);for(const value of values.values())assert.equal(Number(value),1);
  assert.deepEqual([...values.keys()],['--hud-panel-alpha','--hud-rail-alpha']);hud.applyTransparency(NaN);assert.equal(hud.container.dataset.transparency,'50');
 });
-test('borda e brilho enfraquecem com transparência interna sem mudar alpha estrutural',()=>{
- const hud=controller(),values=new Map();hud.container={style:{setProperty:(k,v)=>values.set(k,v)},dataset:{}};hud.applyTransparency(50);const before=values.get('--hud-panel-alpha');hud.applyContentTransparency(0);const opaque=Number(values.get('--hud-border-strength'));hud.applyContentTransparency(50);const middle=Number(values.get('--hud-border-strength'));hud.applyContentTransparency(100);const clear=Number(values.get('--hud-border-strength'));assert.ok(opaque>middle&&middle>clear&&clear>0);assert.equal(values.get('--hud-panel-alpha'),before);assert.ok(!values.has('opacity'));
+test('Elementos ajusta os fundos sem mudar estrutura, borda ou brilho',()=>{
+ const hud=controller(),values=new Map();hud.container={style:{setProperty:(k,v)=>values.set(k,v)},dataset:{}};hud.applyTransparency(50);const before=values.get('--hud-panel-alpha');hud.applyContentTransparency(0);assert.equal(Number(values.get('--hud-card-alpha')),0);hud.applyContentTransparency(50);assert.equal(Number(values.get('--hud-card-alpha')),.76);hud.applyContentTransparency(100);assert.equal(Number(values.get('--hud-card-alpha')),1);assert.equal(values.get('--hud-panel-alpha'),before);assert.ok(!values.has('--hud-border-strength'));assert.ok(!values.has('opacity'));
 });

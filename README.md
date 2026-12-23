@@ -20,8 +20,8 @@ Nas opções, salve sua chave Gemini e escolha o agente ativo. É possível conf
 
 - **Narração:** selecione texto na página e use o atalho ou o item direto **Narrar** no menu de contexto. HUD e popup controlam tarefas já criadas; não iniciam leitura de uma nova seleção da página.
 - **Tradução:** selecione texto e use `Alt+Shift+Y` para traduzir para PT-BR e narrar o resultado, sem substituir a seleção original. O comando é configurável em `chrome://extensions/shortcuts`. O menu de contexto mantém somente **Narrar**, diretamente.
-- **Ditado:** posicione o cursor em um campo editável, use o atalho de ditado, autorize o microfone e aguarde “Gravando” antes de falar. Use novamente o atalho ou **Parar** no cartão daquele ditado para concluir. O Gemini 3.8 Live usa VAD manual por padrão para delimitar a fala; preferências explícitas de VAD são preservadas. A inserção usa o campo/seleção original; não deve acompanhar uma mudança de foco para outro campo. Se o campo desaparecer, copie o resultado mostrado no HUD. Nas opções, o botão **Copiar diagnóstico STT** fornece contadores e estados sem exigir Console.
-- **Lens:** extrai apenas o texto legível da área e o narra literalmente, preservando palavras, pontuação e quebras relevantes, sem análise da persona. Duas contas disputam a primeira resposta válida; há substituição progressiva, fallback e Stop, com uma tarefa e uma narração. Sem texto legível, o cartão informa a ausência e não gera áudio. Use o atalho Lens e selecione uma região. Quando necessário, a extensão abre sua própria interface para pedir autorização opcional de captura. A autorização exige acesso a todos os sites por uma limitação da API de captura do Chrome. Pode ser recusada ou revogada; não é concedida permanentemente na instalação. A captura depende de uma ação explícita do usuário.
+- **Ditado:** posicione o cursor em um campo editável, use o atalho de ditado, autorize o microfone e aguarde “Gravando” antes de falar. Use novamente o atalho ou **Parar** no cartão daquele ditado para concluir. O Gemini 3.5 Transcribe Live usa VERBATIM com o VAD local Silero + TEN para delimitar a fala. A inserção usa o campo/seleção original; não deve acompanhar uma mudança de foco para outro campo. Se o campo desaparecer, copie o resultado mostrado no HUD. Nas opções, o botão **Copiar diagnóstico STT** fornece contadores e estados sem exigir Console.
+- **Lens:** Leitura Literal e Interpretação têm instruções independentes. O recorte e a instrução seguem juntos pela Gemini Live API. A autorização opcional de captura fica na página Lens da extensão.
 - **Personalização:** agentes compartilham identidade e mantêm instruções próprias para narração e ditado; o Lens usa um contrato fixo de OCR literal. Há configurações por modelo e editor avançado com painel, override JSON, JSON completo e preview. Parâmetros incompatíveis não devem ser enviados indiscriminadamente entre STT e TTS.
 
 A narração separa o texto-fonte literal das instruções de estilo do agente. A transcrição do áudio gerado usa `outputTranscription`, sem misturar pensamentos do modelo. Volume, velocidade, pitch, equalização e ambiência são processados localmente; pitch por resampling também altera a duração. A literalidade é um contrato enviado ao modelo, não garantia absoluta de reconhecimento ou geração.
@@ -74,16 +74,13 @@ await chrome.runtime.sendMessage({type:'STT_SCHEDULER_GET'})
 
 São exibidos conta (`key#1`…`key#9`), modelo, jobs ativos, estimativas/observações de tokens, reservas, 429/AUTH, cooldown, latências e motivo da escolha, sem API keys ou conteúdo. Zero mensagens de usage não significa consumo zero. O estado limitado usa armazenamento de sessão, com TTL de 24 h; não recupera o contexto Gemini após perder o offscreen. Falha de persistência é sinalizada por `storageHealthy:false`.
 
-## Modelos e fallback
+## Modelos e rotação de chaves
 
-TTS e STT executam exclusivamente Gemini Live por WebSocket. O catálogo geral e a prioridade padrão são:
+- TTS usa `gemini-3.8-live` e saída PCM.
+- STT usa `gemini-3.5-transcribe-live` com saída `TEXT`, modo `VERBATIM` e idioma `pt-BR` por padrão. A detecção automática de idioma continua disponível.
+- Lens usa exclusivamente `gemini-3.8-live-extended-thinking`, com nível de raciocínio baixo. O texto é entregue ao término da interação (`IDLE`). Quando o modelo devolve áudio, o Lens usa a transcrição enviada pela API. A recuperação tenta somente chaves configuradas e disponíveis.
 
-1. `gemini-3.8-live`
-2. `gemini-3.8-live-extended-thinking`
-3. `gemini-3.1-flash-live-preview`
-4. `gemini-2.5-flash-native-audio-preview-12-2025`
-
-Uma preferência explícita válida é tentada primeiro. O fallback tenta as chaves elegíveis **no mesmo modelo antes de passar ao próximo**. Ranking oportunista e cooldowns não mudam essa regra. A disponibilidade depende do acesso da chave e do serviço; previews podem ser retirados do catálogo ao vencerem. Modelos unary, Flash TTS convencional e Transcribe especializado não são alternativas nas rotas STT/TTS. Lens mantém seu fluxo de visão próprio.
+Cada operação mantém seu modelo durante recuperação e rotação. Falhas estruturais encerram a operação. Cota, conta e conectividade podem levar à próxima chave elegível do mesmo modelo.
 
 ## Privacidade
 
@@ -114,8 +111,6 @@ O estado de sessão permite recuperar o service worker, mas não sobrevive ao re
 - Depois de recarregar a extensão, um content script antigo pode perder autorização para comunicar-se. O STT trata a invalidação, libera sua captura e orienta F5; não reconecta nem recarrega páginas automaticamente. Uma página com código anterior à correção precisa ser atualizada para receber a proteção.
 - Campos removidos, editores especiais, páginas internas/restritas do Chrome e permissões recusadas podem impedir inserção/captura. Lens não funciona em todas as páginas.
 - Conectividade, cotas, permissões de modelo, latência, mudanças do serviço e encerramento de previews podem afetar o funcionamento. Não há promessa de tempo fixo ou disponibilidade de todas as chaves.
-- Gemini 3.8 Live e Extended Thinking usam VAD manual por padrão no ditado, mantendo preferências explícitas. O automático do 3.8 apresentou sessões sem transcrição em testes anteriores; uma preferência explícita automática continua sendo respeitada. Extended Thinking utiliza configuração específica de thinking; VAD automático desse modelo não foi homologado. Microfone físico não foi repetido nesta preparação da release.
-- Em testes anteriores, o 3.8 retornou texto mesmo para PCM inteiramente silencioso. Texto reconhecido não comprova que houve fala; revise o resultado. No modo Ao finalizar, sessões sem confirmação de finalização podem aguardar o deadline existente de 15 segundos após Parar (90 segundos no Extended). Isso não limita a duração da gravação. A sincronização entre abas, janelas e service worker ainda requer homologação física no Chrome instalado.
 
 O seek exato por palavra ainda está indisponível. No ciclo de correção anterior à publicação, foram testadas duas narrações reais simultâneas no Chrome; o usuário confirmou silêncio nas pausas individual/global e ao fim da sequência de Stop. O seek cumulativo em pausa foi medido no cursor PCM. A retomada seletiva teve evidência técnica, mas o usuário não conseguiu distinguir as vozes para homologá-la pelo ouvido. Controles no popup nativo, Opções e janela individual, assim como microfone físico e inserção nesta versão, não foram homologados integralmente pela automação. Uma geração retornou áudio muito curto; o replay explícito posterior retornou áudio longo, sem alteração da geração para contornar o resultado.
 

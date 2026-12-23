@@ -3,6 +3,16 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
 module.exports=async({call,evaluate,attach,page,base,content,hud,state,send,until,sleep,pass,out,ids,contexts})=>{
  const [a,b]=ids,selector=id=>'[data-task-id="'+id+'"]';
  const floating=expression=>content('(()=>{const h=document.querySelector("#ext-tts-stt-task-host")?.shadowRoot;return '+expression+'})()');
+ const setAppearance=async values=>{
+  const {targetId}=await call('Target.createTarget',{url:base+'popup.html'}),popup=await attach(targetId);
+  try{
+   await until('Popup de aparência pronto',()=>evaluate(popup,'!!document.querySelector("#hud-transparency")'));
+   await evaluate(popup,'chrome.storage.local.set('+JSON.stringify(values)+')');
+   if(values.hudTransparency!==undefined)await until('estrutura aplicada ao HUD',()=>hud('h.querySelector(".ext-hud-card").dataset.transparency==='+JSON.stringify(String(values.hudTransparency))));
+   if(values.hudContentTransparency!==undefined)await until('elementos aplicados ao HUD',()=>hud('h.querySelector(".ext-hud-card").dataset.contentTransparency==='+JSON.stringify(String(values.hudContentTransparency))));
+  }
+  finally{await call('Target.closeTarget',{targetId});await call('Page.bringToFront',{},page);}
+ };
  const presentation=()=>hud('({visible:!h.querySelector(".ext-hud-card").classList.contains("hidden"),minimized:h.querySelector(".ext-hud-card").dataset.minimized,right:h.querySelector(".ext-hud-card").style.right,bottom:h.querySelector(".ext-hud-card").style.bottom})');
  const before=await presentation(),pages=async()=>(await call('Target.getTargets')).targetInfos.filter(t=>t.type==='page').map(t=>t.targetId).sort(),targets=await pages();
  await evaluate(page,'(()=>{const s=document.createElement("style");s.textContent="#ext-tts-stt-task-host{pointer-events:auto!important;transform:translate(80px,40px)!important;background:red!important} section button{font-size:40px!important}";document.head.append(s)})()');
@@ -34,8 +44,8 @@ module.exports=async({call,evaluate,attach,page,base,content,hud,state,send,unti
  const resized=await rect(a);assert.ok(resized.width>dragged.width&&resized.height>dragged.height);await sleep(400);assert.deepEqual(await rect(a),resized);assert.deepEqual(await presentation(),before);
  await send('HUD_GLOBAL_UI_SET',{visible:false,minimized:true});await until('HUD oculto sem esconder a tarefa',()=>hud('h.querySelector(".ext-hud-card").inert') );assert.equal(await floating('h.querySelector(".fm-task-float").inert'),false);assert.equal(await floating('h.querySelector(".fm-global-card").dataset.collapsed'),'false');
  const materials=()=>floating('(()=>{const n=h.querySelector(".fm-task-float"),c=n.querySelector(".fm-global-card");return{structure:getComputedStyle(n).backgroundColor,card:getComputedStyle(c).backgroundColor,blur:getComputedStyle(c).backdropFilter,opacity:getComputedStyle(c).opacity,border:getComputedStyle(c,"::before").opacity}})()');
- await content('chrome.storage.local.set({hudTransparency:50,hudContentTransparency:0})');await sleep(100);const opaque=await materials();await content('chrome.storage.local.set({hudContentTransparency:100})');await until('transparência interna ao vivo',async()=>(await materials()).card!==opaque.card);const clear=await materials();assert.equal(clear.structure,opaque.structure);assert.equal(clear.blur,'none');assert.equal(clear.opacity,'1');
- await content('chrome.storage.local.set({hudTransparency:100})');await until('transparência estrutural ao vivo',async()=>(await materials()).structure!==clear.structure);assert.equal((await materials()).card,clear.card);await content('chrome.storage.local.set({hudTransparency:50,hudContentTransparency:50})');
+ await setAppearance({hudTransparency:50,hudContentTransparency:0});await sleep(100);const opaque=await materials();await setAppearance({hudContentTransparency:100});await until('transparência interna ao vivo',async()=>(await materials()).card!==opaque.card);const clear=await materials();assert.equal(clear.structure,opaque.structure);assert.equal(clear.blur,'none');assert.equal(clear.opacity,'1');
+ await setAppearance({hudTransparency:100});await until('transparência estrutural ao vivo',async()=>(await materials()).structure!==clear.structure);assert.equal((await materials()).card,clear.card);await setAppearance({hudTransparency:50,hudContentTransparency:50});
  // A failed save keeps both the editor buffer and its presentation open.
  await content('globalThis.fixtureTaskSend=chrome.runtime.sendMessage.bind(chrome.runtime);chrome.runtime.sendMessage=m=>m.type==="HUD_GLOBAL_COMMAND"&&m.payload?.action==="edit"&&m.payload.jobId==='+JSON.stringify(a)+'?Promise.resolve({success:false,error:"Falha controlada ao salvar"}):fixtureTaskSend(m)');
  await floating('(()=>{const e=h.querySelector('+JSON.stringify(selector(a)+' textarea')+');e.value="Edição pendente preservada";e.dispatchEvent(new Event("input",{bubbles:true}))})()');await sleep(50);await click(selector(a)+' .fm-task-close');await sleep(100);assert.equal(await floating('h.querySelector('+JSON.stringify(selector(a)+' textarea')+').value'),'Edição pendente preservada');assert.equal((await state()).jobs.find(j=>j.jobId===a).text,edited);

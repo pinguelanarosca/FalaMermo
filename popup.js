@@ -1,39 +1,178 @@
-const BUILT_INS=[
-  ['narrator','Narrador Fluido','Puck'],['translator','Tradutor Simultâneo','Charon'],['summarizer','Resumidor Executivo','Fenrir'],['editor','Revisor Gramatical & Ditado','Kore'],['explainer','Professor Didático','Aoede'],['developer','Assistente de Código & Dev','Fenrir'],['podcast','Estilo Podcast','Puck'],['accessibility','Leitor de Acessibilidade','Aoede']
-];
-const $=s=>document.querySelector(s),agent=$('#agent'),notice=$('#notice'),status=$('#status');let customAgents=[];
-// Native popups negotiate their initial size from document contents. Never derive
-// that intrinsic height from vh; adapt only the inner layout after a real viewport exists.
-function fitPopup(){if(window.innerHeight>=300)document.querySelector('main').style.height=Math.min(590,window.innerHeight)+'px';}
-window.addEventListener('resize',fitPopup);fitPopup();
-function renderAgents(active){
- agent.innerHTML='';
- const built=document.createElement('optgroup');built.label='Agentes de fábrica';
- for(const [id,name,voice] of BUILT_INS)built.append(new Option(name+' — '+voice,id));
- agent.append(built);
- if(customAgents.length){
-  const custom=document.createElement('optgroup');custom.label='Agentes personalizados';
-  for(const item of customAgents){
-   const voice=item.live?.voiceName||item.voice?.preferredVoice||'Kore';
-   custom.append(new Option('★ '+(item.metadata?.name||item.metadata?.id)+' — '+voice,item.metadata?.id));
-  }
-  agent.append(custom);
- }
- agent.value=active||'narrator';
+const $ = selector => document.querySelector(selector);
+const status = $('#status');
+
+function bindTransparency(id, key) {
+    const input = $('#' + id);
+    const output = $('#' + id + '-value');
+    const render = raw => {
+        const level = Number.isFinite(raw) ? Math.max(0, Math.min(100, raw)) : 50;
+        input.value = String(level);
+        output.textContent = input.value + '%';
+        input.setAttribute('aria-valuetext', output.textContent);
+    };
+    input.oninput = async () => {
+        const value = Number(input.value);
+        render(value);
+        status.textContent = '';
+        try { await chrome.storage.local.set({[key]: value}); }
+        catch {
+            status.textContent = 'Não foi possível salvar a transparência.';
+            await reloadPreference(key, render);
+        }
+    };
+    return render;
 }
-function bindTransparency(id,key){
- const input=$('#'+id),output=$('#'+id+'-value');
- const render=raw=>{const value=typeof raw==='number'&&Number.isFinite(raw)?Math.max(0,Math.min(100,raw)):50;if(document.activeElement!==input)input.value=String(value);output.textContent=input.value+'%';input.setAttribute('aria-valuetext',output.textContent);};
- input.oninput=async()=>{render(Number(input.value));try{await chrome.storage.local.set({[key]:Number(input.value)});}catch{status.textContent='Não foi possível salvar a transparência do HUD.';}};
- input.onblur=()=>chrome.storage.local.get(key).then(saved=>render(saved[key])).catch(()=>{});
- return render;
+
+async function reloadPreference(key, render) {
+    try { render((await chrome.storage.local.get(key))[key]); } catch {}
 }
-const renderTransparency=bindTransparency('hud-transparency','hudTransparency'),renderContentTransparency=bindTransparency('hud-content-transparency','hudContentTransparency');
-async function load(){try{const s=await chrome.storage.local.get(['api','agents','hudTransparency','hudContentTransparency']);renderTransparency(s.hudTransparency);renderContentTransparency(s.hudContentTransparency);customAgents=Array.isArray(s.agents?.customAgents)?s.agents.customAgents:[];renderAgents(s.agents?.activeAgentId||'narrator');const configured=!!s.api?.apiKey||s.api?.apiKeys?.some(key=>typeof key==='string'&&key.trim());notice.innerHTML=configured?'':'<div class="warn">⚠️ Chave Gemini ausente. Abra ⚙️ para configurar.</div>'}catch{status.textContent='Não foi possível ler as configurações. Reabra o painel.'}}
-agent.onchange=async()=>{try{const s=await chrome.storage.local.get('agents');const ag={...(s.agents||{}),activeAgentId:agent.value,customAgents:Array.isArray(s.agents?.customAgents)?s.agents.customAgents:[],favoriteAgentIds:Array.isArray(s.agents?.favoriteAgentIds)?s.agents.favoriteAgentIds:['narrator','translator','summarizer']};await chrome.storage.local.set({agents:ag});status.textContent='Agente alterado.'}catch{status.textContent='Não foi possível alterar o agente.'}};
-const globalTasks=GlobalHud.mount($('#globalTasks'),{panel:true,surface:'popup',send:message=>chrome.runtime.sendMessage(message)});
-const globalStateListener=message=>{if(message?.type==='HUD_GLOBAL_STATE')globalTasks.update(message.state||message.payload?.state);};
-chrome.runtime.onMessage.addListener(globalStateListener);
-$('#settings').onclick=()=>chrome.runtime.openOptionsPage().catch(()=>{status.textContent='Não foi possível abrir as configurações.'});
-const settingsListener=(changes,area)=>{if(area!=='local')return;if(changes.hudTransparency)renderTransparency(changes.hudTransparency.newValue);if(changes.hudContentTransparency)renderContentTransparency(changes.hudContentTransparency.newValue);if(changes.agents||changes.api)load();};chrome.storage.onChanged.addListener(settingsListener);
-window.addEventListener('pagehide',()=>{globalTasks.destroy();chrome.runtime.onMessage.removeListener(globalStateListener);chrome.storage.onChanged.removeListener(settingsListener);},{once:true});load();
+
+function mountAgentCarousel(panel) {
+    const track = panel.querySelector('.popup-agent-cards');
+    const arrows = [...panel.querySelectorAll('[data-agent-step]')];
+    const cards = [...track.children].map((button, index) => {
+        const icon = document.createElement('span');
+        const name = document.createElement('span');
+        icon.className = 'popup-agent-icon';
+        name.className = 'popup-agent-name';
+        if (index === 1) name.setAttribute('aria-live', 'polite');
+        button.append(icon, name);
+        return {button, icon, name, step: index - 1};
+    });
+    let selection;
+    let revision = 0;
+    let saving = false;
+    let destroyed = false;
+    let gesture;
+    let suppressClick = false;
+
+    function agentAt(step) {
+        if (!selection) return;
+        const {agents, activeAgentId} = selection;
+        const index = agents.findIndex(agent => agent.id === activeAgentId);
+        if (index < 0) return;
+        return agents[(index + step + agents.length) % agents.length];
+    }
+
+    function render() {
+        for (const {button, icon, name, step} of cards) {
+            const agent = agentAt(step);
+            if (!agent) continue;
+            button.dataset.agentId = agent.id;
+            const label = agent.name || agent.id;
+            if (name.textContent !== label) name.textContent = label;
+            button.title = label;
+            button.disabled = false;
+            const color = agent.isBuiltIn ? '' : (/^#[0-9a-f]{6}$/i.test(agent.color || '') ? agent.color : '#7dd3fc');
+            button.style.setProperty('--agent-color', color);
+            renderAgentIcon(icon, agent.icon || 'Bot');
+        }
+        for (const arrow of arrows) arrow.disabled = selection.agents.length < 2;
+    }
+
+    async function refresh() {
+        const request = ++revision;
+        try {
+            const reply = await chrome.runtime.sendMessage({type: 'AGENT_SELECTION_GET'});
+            if (destroyed || request !== revision) return;
+            if (!reply?.success) throw Error();
+            selection = reply;
+            render();
+        } catch {
+            if (!destroyed && request === revision) status.textContent = 'Não foi possível ler os agentes.';
+        }
+    }
+
+    async function move(step) {
+        const agent = agentAt(step);
+        if (destroyed || saving || !agent || agent.id === selection.activeAgentId) return;
+        saving = true;
+        status.textContent = '';
+        try {
+            const reply = await chrome.runtime.sendMessage({type: 'AGENT_SELECTION_SET', payload: {id: agent.id}});
+            if (!reply?.success) throw Error(reply?.error || 'Não foi possível alterar o agente.');
+        } catch (error) {
+            if (!destroyed) status.textContent = error.message || 'Não foi possível alterar o agente.';
+        } finally {
+            if (!destroyed) await refresh();
+            saving = false;
+        }
+    }
+
+    for (const arrow of arrows) arrow.onclick = () => void move(Number(arrow.dataset.agentStep));
+    for (const {button, step} of cards) button.onclick = () => void move(step);
+    panel.onkeydown = event => {
+        if (!['ArrowLeft', 'ArrowRight'].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
+        event.preventDefault();
+        void move(event.key === 'ArrowLeft' ? -1 : 1);
+    };
+    track.onpointerdown = event => {
+        if (!event.isPrimary || event.button !== 0) return;
+        suppressClick = false;
+        gesture = {id: event.pointerId, x: event.clientX, y: event.clientY};
+    };
+    track.onpointermove = event => {
+        if (event.pointerId !== gesture?.id || track.hasPointerCapture(event.pointerId)) return;
+        const dx = Math.abs(event.clientX - gesture.x);
+        if (dx >= 8 && dx > Math.abs(event.clientY - gesture.y)) track.setPointerCapture(event.pointerId);
+    };
+    track.onpointerup = event => {
+        if (event.pointerId !== gesture?.id) return;
+        const dx = event.clientX - gesture.x;
+        const dy = event.clientY - gesture.y;
+        gesture = null;
+        if (Math.abs(dx) < 24 || Math.abs(dx) <= Math.abs(dy)) return;
+        suppressClick = true;
+        void move(dx < 0 ? 1 : -1);
+    };
+    track.onpointercancel = track.onlostpointercapture = () => { gesture = null; };
+    track.addEventListener('click', event => {
+        if (suppressClick && event.detail !== 0) {
+            suppressClick = false;
+            event.stopPropagation();
+        }
+    }, true);
+
+    function changed(changes, area) {
+        if (area === 'local' && changes.agents) void refresh();
+    }
+    chrome.storage.onChanged.addListener(changed);
+    void refresh();
+    return () => {
+        destroyed = true;
+        chrome.storage.onChanged.removeListener(changed);
+    };
+}
+
+const preferences = {};
+
+const seen = new Set();
+function updatePreferences(changes, area) {
+    if (area !== 'local') return;
+    for (const [key, render] of Object.entries(preferences)) {
+        if (!changes[key]) continue;
+        seen.add(key);
+        render(changes[key].newValue);
+    }
+}
+chrome.storage.onChanged.addListener(updatePreferences);
+
+const globalControls = PopupControls.mount($('#globalTasks'), $('#popup-tools'), message => chrome.runtime.sendMessage(message));
+const destroyAgentCarousel = mountAgentCarousel($('.popup-agents'));
+const destroyShortcuts = PopupShortcuts.mount($('#popup-shortcuts'));
+
+$('#settings').onclick = async () => {
+    try { await chrome.runtime.openOptionsPage(); }
+    catch { status.textContent = 'Não foi possível abrir as Opções.'; }
+};
+
+window.addEventListener('pagehide', () => {
+    destroyAgentCarousel();
+    destroyShortcuts();
+    globalControls.destroy();
+    chrome.storage.onChanged.removeListener(updatePreferences);
+}, {once: true});
+
+chrome.storage.local.get(Object.keys(preferences)).then(saved => {
+    for (const [key, render] of Object.entries(preferences)) if (!seen.has(key)) render(saved[key]);
+}).catch(() => { status.textContent = 'Não foi possível ler as preferências. Reabra o Popup.'; });

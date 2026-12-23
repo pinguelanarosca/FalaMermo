@@ -4,12 +4,14 @@ const STORAGE_KEY='liveSttDiagnosticsV1',TTL=86400000,MAX_JOBS=8,MAX_EVENTS=40;
 const MAX_SEGMENTS=32,MAX_SESSIONS=64;
 const stages=new Set(['starting','microphone-open','worklet-ready','capture-running','capture-progress','capture-stopping','capture-released','setup-complete','audio-sent','input-transcription','input-interim','server-event','server-message','message-parse-error','socket-close','turn-complete','activity-end','final','error','cancelled','inserted','insertion-failed','queue-draining','awaiting-gemini','flush-timeout','ack-timeout','inserting','transform-start','transform-complete','event-delivery-error']);
 for(const stage of ['chunk-created','chunk-queued','chunk-send','chunk-response','chunk-merge','chunk-error','vad-silence'])stages.add(stage);
+stages.add('wire-closed');
 for(const stage of ['connecting','first-pcm','consolidated'])stages.add(stage);
 for(const stage of ['capture-ending','capture-state','session-ending'])stages.add(stage);
 for(const stage of ['chunk-unresolved','chunk-no-speech','chunk-degraded','session-resuming','session-resumed','session-remote-wait'])stages.add(stage);
 for(const stage of ['editor-dispatch','editor-apply','editor-ack','editor-delivery-missed','editor-delivery-exhausted'])stages.add(stage);
-const enums={scope:['capture','transport','result'],contextState:['running','suspended','closed','interrupted'],trackState:['live','ended'],vad:['manual','automatic'],voiceActivity:['ACTIVITY_START','ACTIVITY_END','TYPE_UNSPECIFIED'],interactionStatus:['IDLE','IN_PROGRESS'],outcome:['NO_CAPTURE','CAPTURE_NOT_SENT','NO_TRANSCRIPTION','INTERIM_ONLY','TIMEOUT','CONNECTION','CANCELLED','INVALIDATED_CONTEXT','FINAL','INSERTED','INSERTION_FAILED'],modelId:['gemini-3.8-live','gemini-3.8-live-extended-thinking','gemini-3.1-flash-live-preview','gemini-2.5-flash-native-audio-preview-12-2025']};
+const enums={scope:['capture','transport','result'],contextState:['running','suspended','closed','interrupted'],trackState:['live','ended'],vad:['manual','automatic'],voiceActivity:['ACTIVITY_START','ACTIVITY_END','TYPE_UNSPECIFIED'],interactionStatus:['IDLE','IN_PROGRESS'],outcome:['NO_CAPTURE','CAPTURE_NOT_SENT','NO_TRANSCRIPTION','INTERIM_ONLY','TIMEOUT','CONNECTION','CANCELLED','INVALIDATED_CONTEXT','FINAL','INSERTED','INSERTION_FAILED'],modelId:['gemini-3.5-transcribe-live','gemini-3.8-live','gemini-3.8-live-extended-thinking','gemini-3.1-flash-live-preview','gemini-2.5-flash-native-audio-preview-12-2025']};
 for(const stage of ['vad-selected','vad-ready','vad-fallback','vad-decision','vad-recovered'])stages.add(stage);
+enums.verification=['OBSERVED','CONFIRMED','REVERTED','UNVERIFIED'];
 enums.detector=['hybrid','rms','dual'];
 enums.vadFallbackReason=['prepare','not-ready','backpressure','deadline','analysis','manual','recovered','recovery-failed','buffer-limit','preserving'];
 enums.vadFailureCode=['VAD_CAPTURE_MISSING','VAD_ORIGIN','VAD_SEQUENCE','VAD_PCM','VAD_OPERATION','VAD_HOST_ERROR','VAD_WORKER_DISPOSED','VAD_WORKER_ERROR','VAD_CANCELLED'];
@@ -18,21 +20,24 @@ numbers.push('vadSequence','vadElapsedMs','tenFrames','tenMaxProbability','siler
 numbers.push('vadSequenceStart','vadSequenceEnd','voicedPacketMs','basePacketMs','rescuePacketMs','rmsPacketMs','analyzedFrames','hybridFrames','rescueFrames','sileroMaxProbability','inputLineBreaks','interimLineBreaks','textLineBreaks');
 numbers.push('queuedChunks','queuedBytes','pendingChunks','pendingBytes','forwardedChunks','forwardedBytes','ackTimeouts','flushTimeouts','queueWaitMs','maxQueueWaitMs','insertionAttempts','transformDurationMs');
 numbers.push('startMs','endMs','durationMs','overlapMs','latencyMs','meanChunkLatencyMs','skippedSilenceMs');
+numbers.push('retainedBytes','websocketEnqueuedBytes','wireCopyBytes','wsDrainWaits','wsDrainWaitMs','wsMaxDrainWaitMs','wsBufferedPeak','peakWirePackets','peakWirePcmBytes','pendingWirePackets','pendingWireBytes','maxWireQueueWaitMs','httpStatus');
+enums.transportErrorCode=['WS_NOT_OPEN','WS_SEND_FAILED','WS_NETWORK_ERROR','WS_CLOSED','WS_REMOTE_ERROR','WS_DRAIN_TIMEOUT','BACKPRESSURE','CHUNK_TIMEOUT','STT_TPM_LIMIT','STT_ACCOUNT_UNAVAILABLE','CANCELLED','RECOVERY_STORAGE','RECOVERY_LIMIT'];
 numbers.push('socketOpenMs','setupCompleteMs','admissionMs','firstPcmMs','firstResponseMs','firstInsertionMs','insertionDurationMs','confirmationWaitMs','stopToFinalMs','revision','editorReceivedMs','publicationToEditorMs','dispatchToEditorMs');
-enums.cutReason=['silence','maximum','finalization'];enums.status=['streaming','closed','final'];enums.insertionMode=['final','realtime'];
+enums.cutReason=['silence','maximum','manual','finalization'];enums.status=['streaming','closed','final'];enums.insertionMode=['final','realtime'];
 enums.outcome.push('ACK_TIMEOUT','FLUSH_TIMEOUT','TARGET_CHANGED','TARGET_REMOVED','TARGET_DOCUMENT_LOST','EDITOR_REVERTED','EVENT_DELIVERY_FAILED','TRANSFORM_TIMEOUT');
 enums.outcome.push('BACKPRESSURE','CHUNK_TIMEOUT','NO_SPEECH');
-enums.outcome.push('RECOVERY_STORAGE');numbers.push('unresolved','copy');
+enums.outcome.push('RECOVERY_STORAGE','REMOTE_EMPTY','UNCERTAIN','TRANSPORT_ERROR');numbers.push('unresolved','copy');
 enums.stopReason=['user-stop','user-cancel','origin-lost','context-invalidated','startup-error','queue-error','ack-timeout','flush-error','chunk-timeout','backpressure','socket-error','transport-error','microphone-ended','worklet-error','context-closed','final-result','remote-cancel'];
-enums.stopReason.push('recovery-storage','recovery-limit');
-enums.errorKind=['CANCELLED','INVALIDATED_CONTEXT','QUOTA','AUTH','REQUEST','MODEL','TRANSIENT','NETWORK','UNKNOWN'];
+enums.stopReason.push('recovery-storage','recovery-limit','capture-stalled');
+numbers.push('physicalFrames','missingInputFrames','captureGapMs','candidateBytes','discardedCandidateBytes');
+enums.errorKind=['CANCELLED','INVALIDATED_CONTEXT','QUOTA','AUTH','REQUEST','MODEL','TRANSIENT','NETWORK','POLICY','UNKNOWN','TIMEOUT','BACKPRESSURE'];
 enums.scope.push('editor');
-enums.editorReason=['INSERTED','UNCHANGED','ALREADY_INSERTED','EMPTY_TEXT','WAITING_FINAL','SUPERSEDED','CANCELLED',
+enums.editorReason=['INSERTED','UNCHANGED','ALREADY_INSERTED','EMPTY_TEXT','WAITING_FINAL','WAITING_PREVIOUS','SUPERSEDED','CANCELLED',
  'TARGET_CHANGED','TARGET_REMOVED','TARGET_DOCUMENT_LOST','TARGET_SELECTION_LOST','EDITOR_REJECTED','EDITOR_REVERTED',
- 'AUDIO_BOUNDARY_UNCONFIRMED','SEGMENT_SENT','MANUAL_EDIT_PRESERVED','EDITOR_ERROR','FINAL_ALREADY_APPLIED','ORIGIN_LOST','EDITOR_ACK_MISSING','EDITOR_ACK_MISMATCH','EDITOR_ACK_TIMEOUT','EDITOR_MESSAGE_FAILED'];
-numbers.push('appliedRevision','ackRevision','publishedRevision','deliveryAttempt');
+ 'EDITOR_UNSUPPORTED_TEXT','EDITOR_BOUNDARY_PENDING','EDITOR_REANCHOR_UNSAFE','EDITOR_MAX_LENGTH','AUDIO_BOUNDARY_UNCONFIRMED','SEGMENT_SENT','MANUAL_EDIT_PRESERVED','EDITOR_ERROR','FINAL_ALREADY_APPLIED','ORIGIN_LOST','EDITOR_ACK_MISSING','EDITOR_ACK_MISMATCH','EDITOR_ACK_TIMEOUT','EDITOR_MESSAGE_FAILED'];
+numbers.push('appliedRevision','ackRevision','publishedRevision','deliveryAttempt','editorReanchors','editorProtectedSequence');
 const booleans=['chunked','transform','finalInsertion','whileRecording','trackMuted','trackEnabled','microphoneOpened','workletReady','nodesConnected','released','setupComplete','inputTranscriptionConfigured','turnComplete','inputFinished','generationComplete','interrupted','waitingForInput','afterAudioEnd','localClose','inserted','flushAcknowledged','socketOpen','insertionVerified','provisional'];
-booleans.push('ackAccepted','incomplete','afterNewSpeech');
+booleans.push('editorMappedProjection','editorResumed','echoCancellation','noiseSuppression','autoGainControl','ackAccepted','projection','incomplete','afterNewSpeech','hasFinal','hasInterim','hasStartOffset','hasEndOffset');
 const serverTypes=['setupComplete','sessionResumptionUpdate','usageMetadata','goAway','toolCall','toolCallCancellation','serverContent','voiceActivity','error'],contentTypes=['inputTranscription','interimInputTranscription','outputTranscription','modelTurn','turnComplete','generationComplete','interrupted','waitingForInput','interactionStatus'];
 function sanitizeEditorSnapshot(snapshot){
  if(!snapshot||typeof snapshot!=='object')return undefined;
@@ -62,9 +67,27 @@ function sanitize(packet){
  for(const [key,allowed]of [['serverEventTypes',serverTypes],['serverContentTypes',contentTypes]])if(Array.isArray(packet[key]))out[key]=[...new Set(packet[key].filter(value=>allowed.includes(value)))].slice(0,allowed.length);
  return out;
 }
-function observe(capture,input,bytes){const m=capture.metrics||={capturedFrames:0,captureChunks:0,capturedBytes:0,ackChunks:0,ackBytes:0,signalSamples:0,peak:0,maxRms:0};if(bytes.byteLength)m.firstPcmMs??=Date.now()-(capture.startedAt??Date.now());let sum=0;for(const sample of input){const finite=Number.isFinite(sample),value=finite?sample:0;if(!finite)m.nonFiniteSamples=(m.nonFiniteSamples||0)+1;sum+=value*value;m.peak=Math.max(m.peak,Math.abs(value));if(Math.abs(value)>.005)m.signalSamples++;}m.capturedFrames+=input.length;m.captureChunks++;m.capturedBytes+=bytes.byteLength;m.maxRms=Math.max(m.maxRms,input.length?Math.sqrt(sum/input.length):0);
- const pcm=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),samples=Math.floor(bytes.byteLength/2);let pcmSum=0;m.pcmSignalSamples||=0;for(let i=0;i<samples;i++){const value=pcm.getInt16(i*2,true)/32768;pcmSum+=value*value;m.pcmPeak=Math.max(m.pcmPeak||0,Math.abs(value));if(Math.abs(value)>.005)m.pcmSignalSamples++;}m.pcmSamples=(m.pcmSamples||0)+samples;m.pcmMaxRms=Math.max(m.pcmMaxRms||0,samples?Math.sqrt(pcmSum/samples):0);return m;}
-function captureSnapshot(capture,stage,extra={}){const track=capture.stream?.getAudioTracks?.()[0]||capture.stream?.getTracks?.()[0],settings=track?.getSettings?.()||{},ctx=capture.context;return sanitize({jobId:capture.jobId,scope:'capture',stage,...capture.metrics,stopReason:capture.stopReason,elapsedMs:Date.now()-(capture.startedAt??Date.now()),microphoneOpened:Boolean(capture.stream),workletReady:Boolean(capture.node),nodesConnected:Boolean(capture.source&&capture.node&&capture.mute),sourceRate:ctx?.sampleRate,sampleRate:16000,trackSampleRate:settings.sampleRate,trackChannels:settings.channelCount,contextState:ctx?.state,trackState:track?.readyState,trackMuted:track?.muted,trackEnabled:track?.enabled,released:Boolean(capture.released),...extra});}
+function mark(jobId,stage,details={}){
+ root.FalaDiagnostics?.event({component:'stt',category:'lifecycle',stage,jobId,details:{timelineAt:Date.now(),...details}});
+}
+function observe(capture,input,bytes){const m=capture.metrics||={capturedFrames:0,captureChunks:0,capturedBytes:0,ackChunks:0,ackBytes:0,signalSamples:0,peak:0,maxRms:0};if(bytes.byteLength&&m.firstPcmMs===undefined){
+ const timelineAt=Date.now();
+ m.firstPcmMs=timelineAt-(capture.startedAt??timelineAt);
+ mark(capture.jobId,'stt-first-capture',{timelineAt,captureStartedAt:capture.startedAt});
+ }let sum=0;for(const sample of input){const finite=Number.isFinite(sample),value=finite?sample:0;if(!finite)m.nonFiniteSamples=(m.nonFiniteSamples||0)+1;sum+=value*value;m.peak=Math.max(m.peak,Math.abs(value));if(Math.abs(value)>.005)m.signalSamples++;}m.capturedFrames+=input.length;m.captureChunks++;m.capturedBytes+=bytes.byteLength;m.maxRms=Math.max(m.maxRms,input.length?Math.sqrt(sum/input.length):0);
+ const pcm=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),samples=Math.floor(bytes.byteLength/2);let pcmSum=0;m.pcmSignalSamples||=0;for(let i=0;i<samples;i++){const value=pcm.getInt16(i*2,true)/32768;pcmSum+=value*value;m.pcmPeak=Math.max(m.pcmPeak||0,Math.abs(value));if(Math.abs(value)>.005)m.pcmSignalSamples++;}m.pcmSamples=(m.pcmSamples||0)+samples;m.pcmMaxRms=Math.max(m.pcmMaxRms||0,samples?Math.sqrt(pcmSum/samples):0);
+ const trace=root.DiagnosticsTraceHooks;
+ if(trace?.active(capture.jobId)){
+  if(!capture.traceMicSnapshot){capture.traceMicSnapshot=true;trace.microphone(capture,'effective-at-first-observation',1);}
+  trace.pcm(capture.jobId,bytes,{frames:m.captureChunks,start:m.pcmSamples-samples,sourceSamples:input.length,
+   sourceStart:m.capturedFrames-input.length,sourceEnd:m.capturedFrames,sequence:capture.traceFrame?.sequence,renderFrame:capture.traceFrame?.frame,
+   final:capture.traceFrame?.final});
+  trace.pcm(capture.jobId,input,{kind:'origin-pcm',frames:m.captureChunks,start:m.capturedFrames-input.length,
+   rateHz:capture.context?.sampleRate,sequence:capture.traceFrame?.sequence,final:capture.traceFrame?.final});
+  capture.traceFrame=null;
+ }
+ return m;}
+function captureSnapshot(capture,stage,extra={}){const track=capture.stream?.getAudioTracks?.()[0]||capture.stream?.getTracks?.()[0],settings=track?.getSettings?.()||{},ctx=capture.context;return sanitize({jobId:capture.jobId,scope:'capture',stage,...capture.metrics,stopReason:capture.stopReason,elapsedMs:Date.now()-(capture.startedAt??Date.now()),microphoneOpened:Boolean(capture.stream),workletReady:Boolean(capture.node),nodesConnected:Boolean(capture.source&&capture.node&&capture.mute),sourceRate:ctx?.sampleRate,sampleRate:16000,trackSampleRate:settings.sampleRate,trackChannels:settings.channelCount,echoCancellation:settings.echoCancellation,noiseSuppression:settings.noiseSuppression,autoGainControl:settings.autoGainControl,physicalFrames:capture.physicalFrames,missingInputFrames:capture.missingInputFrames,captureGapMs:capture.captureGapMs,candidateBytes:capture.vad?.metrics.candidateBytes,discardedCandidateBytes:capture.vad?.metrics.discardedCandidateBytes,contextState:ctx?.state,trackState:track?.readyState,trackMuted:track?.muted,trackEnabled:track?.enabled,released:Boolean(capture.released),...extra});}
 async function emit(packet){const safe=sanitize(packet);if(!safe)return;if(root.FalaDiagnostics){root.FalaDiagnostics.legacy('stt',safe);return;}try{await root.chrome.runtime.sendMessage({type:'LIVE_STT_DIAGNOSTIC',payload:safe});}catch{/* Instrumentação não impede captura/cleanup; contexto inválido é tratado pelo controlador. */}}
 // Keep packet-level acoustic evidence in the pipeline/forensic tap. Operational telemetry
 // aggregates VAD decisions, avoiding a storage.session read/write round trip per packet.
@@ -77,6 +100,9 @@ function flushVadDiagnostics(target){
 }
 function capture(capture,stage,extra={}){
  capture.startedAt??=Date.now();capture.metrics||={capturedFrames:0,captureChunks:0,capturedBytes:0,ackChunks:0,ackBytes:0,signalSamples:0,peak:0,maxRms:0};
+ if(root.DiagnosticsTraceHooks?.active(capture.jobId)&&stage!=='vad-decision'){
+  root.DiagnosticsTraceHooks.microphone(capture,stage,1);
+ }
  if(stage==='vad-decision'){
   const sample=capture.vadDiagnostics??={at:-Infinity,pending:null},previous=sample.pending||{},merged={...previous,...extra};
   for(const key of ['analyzedFrames','hybridFrames','rescueFrames','tenFrames','dualConfirmations','dualRejections'])if(Number.isFinite(extra[key]))merged[key]=(previous[key]||0)+extra[key];
@@ -96,7 +122,7 @@ function isEditorDivergence(event){
  if(event?.scope!=='editor'||!(event.characters>0))return false;
  if(event.stage==='editor-delivery-exhausted')return true;
  return event.stage==='editor-apply'&&event.inserted===false&&
-  !['EMPTY_TEXT','WAITING_FINAL','SUPERSEDED','CANCELLED','MANUAL_EDIT_PRESERVED'].includes(event.editorReason);
+  !['EMPTY_TEXT','WAITING_FINAL','WAITING_PREVIOUS','EDITOR_BOUNDARY_PENDING','SUPERSEDED','CANCELLED','MANUAL_EDIT_PRESERVED'].includes(event.editorReason);
 }
 function clean(raw,now=Date.now()){
  const jobs=[];
@@ -145,5 +171,5 @@ function record(packet){
 }
 function read(){if(root.DiagnosticsHub)return Promise.resolve(root.DiagnosticsHub.project('stt'));return enqueue(async()=>{const storage=root.chrome.storage.session,state=clean((await storage.get(STORAGE_KEY))[STORAGE_KEY]);await storage.set({[STORAGE_KEY]:state});return state;});}
 async function get(){const res=await root.chrome.runtime.sendMessage({type:'LIVE_STT_DIAGNOSTICS_GET'});if(!res?.success)throw Error('Diagnóstico STT indisponível.');return res.diagnostics;}
-return{sanitize,observe,captureSnapshot,capture,ending,emit,record,read,get,clean,STORAGE_KEY,MAX_JOBS,MAX_EVENTS};
+return{mark,sanitize,observe,captureSnapshot,capture,ending,emit,record,read,get,clean,STORAGE_KEY,MAX_JOBS,MAX_EVENTS};
 });

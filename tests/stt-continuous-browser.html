@@ -24,7 +24,7 @@ function fixture(kind){
  form.onsubmit=event=>{event.preventDefault();if(reject)return;sent.push(value());form.querySelector('output').textContent=sent.join(' | ');if(recreate)mount();else set('');};
  form.querySelector('.clear').onclick=()=>set('');
  async function send(method='click',replace=false){recreate=replace;if(method==='enter'){field.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Enter'}));form.requestSubmit();}else form.querySelector('button').click();await pause();}
- async function apply(text,{partial='',cuts,seq,final=false}={}){if(seq)sequence=seq;else sequence++;const full=[text,partial].filter(Boolean).join(' ');return insertion.apply(full,{final,confirmedText:text,partialText:partial,sequence:sequence,textBoundaries:cuts||[[sequence,text.length]]});}
+ async function apply(text,{partial='',cuts,seq,final=false}={}){if(seq)sequence=seq;else sequence++;const full=[text,partial].filter(Boolean).join(' ');const joinOffsets=(cuts||[]).map(([,offset])=>offset).filter(offset=>text[offset]===' ');return insertion.apply(full,{final,confirmedText:text,partialText:partial,sequence:sequence,textBoundaries:cuts||[[sequence,text.length]],joinOffsets});}
  return{form,slot,insertion,send,apply,manual,set,value,sent,cursor,field:()=>field,seq:value=>sequence=value,reject:value=>reject=value,dispose(){insertion.dispose();view?.destroy();form.remove();}};
 }
 document.querySelector('#run').onclick=async function(){this.disabled=true;const results=[];async function test(name,run){try{await run();results.push({name,passed:true});}catch(e){results.push({name,passed:false,error:e.message});}document.querySelector('#result').textContent=JSON.stringify({done:false,results},null,2);}

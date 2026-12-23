@@ -3,13 +3,13 @@ const test=require('node:test'),assert=require('node:assert/strict'),vm=require(
 const readBackground=require('./load-background.cjs');
 const flush=async()=>{for(let i=0;i<12;i++)await new Promise(resolve=>setImmediate(resolve));};
 const keys=Array.from({length:9},(_,i)=>'fixture-key-'+(i+1)),models=['gemini-3.5-flash-lite','gemini-3.1-flash-lite'];
-function environment(){
+function environment(live=false){
  const calls=[],logs=[],data={},timers=new Map();let clock=1000,nextTimer=0;
  const storage={async get(key){return{[key]:structuredClone(data[key])};},async set(value){Object.assign(data,structuredClone(value));}};
  const context=vm.createContext({AbortController,structuredClone,setTimeout,clearTimeout,console});
  vm.runInContext(readBackground(require.resolve('../background.js')).replace('__require("extension/src/background/index.ts");','globalThis.modules=__modules;'),context);
  const m={exports:{}};context.modules['extension/src/services/lensPool.ts'](m,m.exports,()=>{});
- const services={storage,now:()=>clock,setTimeout(fn,ms){timers.set(++nextTimer,{fn,at:clock+ms});return nextTimer;},clearTimeout(id){timers.delete(id);}};
+ const services={storage,live,now:()=>clock,setTimeout(fn,ms){timers.set(++nextTimer,{fn,at:clock+ms});return nextTimer;},clearTimeout(id){timers.delete(id);}};
  const pool=m.exports.create(services);
  const execute=(pair,signal)=>new Promise((resolve,reject)=>{calls.push({pair,signal,resolve,reject});});
  const run=(extra={})=>pool.run({model:models[0],models,keys,execute,log:packet=>logs.push(packet),...extra});
@@ -96,15 +96,22 @@ test('pool deduplica chaves e limita catálogo a nove contas',async()=>{
 });
 
 function clientEnvironment(){
- const calls=[],logs=[],timers=new Map();let nextTimer=0;
+ const calls=[],sockets=[],logs=[],timers=new Map();let nextTimer=0;
  const settings={api:{apiKeys:keys},agents:{activeAgentId:'narrator'},models:{}};
- const context=vm.createContext({AbortController,structuredClone,console,setTimeout(fn,ms){timers.set(++nextTimer,{fn,ms});return nextTimer;},clearTimeout(id){timers.delete(id);},fetch(url,options){return new Promise((resolve,reject)=>calls.push({url,options,resolve,reject}));},chrome:{tabs:{get:async id=>({id,active:true,windowId:1,url:'https://example.test'}),captureVisibleTab:async()=> 'data:image/jpeg;base64,/9j/2Q=='}}});
+ class WebSocket {
+  readyState=0;
+  constructor(url){this.key=new URL(url).searchParams.get('key');sockets.push(this);queueMicrotask(()=>{this.readyState=1;this.onopen?.();});}
+  send(raw){const packet=JSON.parse(raw);Object.assign(this,packet);if(packet.setup)this.receive({setupComplete:{}});}
+  receive(packet){this.onmessage?.({data:JSON.stringify(packet)});}
+  close(){this.readyState=3;}
+ }
+ const context=vm.createContext({AbortController,TextDecoder,WebSocket,structuredClone,console,setTimeout(fn,ms){timers.set(++nextTimer,{fn,ms});return nextTimer;},clearTimeout(id){timers.delete(id);},fetch(url,options){return new Promise((resolve,reject)=>calls.push({url,options,resolve,reject}));},chrome:{tabs:{get:async id=>({id,active:true,windowId:1,url:'https://example.test'}),captureVisibleTab:async()=> 'data:image/jpeg;base64,/9j/2Q=='}}});
  vm.runInContext(readBackground(require.resolve('../background.js')).replace('__require("extension/src/background/index.ts");','globalThis.modules=__modules;'),context);
  const cache={},overrides={'extension/src/services/diagnosticLogger.ts':{logDiagnostic:async packet=>logs.push(packet)},'extension/src/services/storage/chromeStorageAdapter.ts':{chromeStorage:{getMany:async()=>settings}}};
  function load(id){if(overrides[id])return overrides[id];if(cache[id])return cache[id].exports;const m=cache[id]={exports:{}};context.modules[id](m,m.exports,load);return m.exports;}
  const client=load('extension/src/services/geminiDirectClient.ts').geminiDirectClient;
  const reply=(index,{status=200,data,body,headers={}}={})=>calls[index].resolve({ok:status===200,status,headers:{get:name=>headers[name]||'application/json'},text:async()=>body??JSON.stringify(data??{candidates:[{finishReason:'STOP',content:{parts:[{text:'Resultado válido'}]}}]})});
- return{calls,logs,timers,reply,run:signal=>client.inspectVisionContext('/9j/2Q==','Extraia o texto.',{apiKeys:keys},models[0],{signal}),capture:signal=>load('extension/src/background/tabCaptureHandler.ts').captureAndAnalyzeTab(1,undefined,'narrator',undefined,'https://example.test',undefined,signal)};
+ return{calls,sockets,logs,timers,reply,run:signal=>client.inspectVisionContext('/9j/2Q==','Extraia o texto.',{apiKeys:keys},models[0],{signal}),capture:(signal,mode)=>load('extension/src/background/tabCaptureHandler.ts').captureAndAnalyzeTab(1,undefined,'narrator',undefined,'https://example.test',undefined,signal,mode)};
 }
 test('cliente envia o mesmo payload a duas chaves e só texto final válido vence',async()=>{
  const e=clientEnvironment(),running=e.run();await flush();assert.equal(e.calls.length,2);
@@ -120,8 +127,43 @@ for(const status of [503,429])test('HTTP '+status+' nunca vence e não cancela s
 for(const response of [{body:'<html>erro</html>'},{data:{error:{message:'sem resultado'}}},{data:{candidates:[{finishReason:'SAFETY',content:{parts:[{text:'Bloqueada'}]}}]}}])test('resposta malformada/bloqueada não vence a corrida',async()=>{
  const e=clientEnvironment(),running=e.run();await flush();e.reply(0,response);await flush();assert.equal(e.calls.length,3);e.reply(1);assert.equal(await running,'Resultado válido');
 });
-test('limite global de 30s do Lens aborta todas as contas e impede fallback/narração tardia',async()=>{
- const e=clientEnvironment(),running=e.capture();const checked=assert.rejects(running,/30s/);await flush();assert.equal(e.calls.length,2);
- const deadline=[...e.timers.values()].find(t=>t.ms===30000);assert.ok(deadline);deadline.fn();await checked;
- assert.ok(e.calls.every(c=>c.options.signal.aborted));for(let i=0;i<2;i++)e.reply(i);await flush();assert.equal(e.calls.length,2);
+test('Lens tenta até nove chaves no mesmo modelo e deixa REST intacto',async()=>{
+ const e=clientEnvironment();
+ const running=e.capture(undefined,'literal');
+ const checked=assert.rejects(running,/Lens Live falhou em todas as chaves disponíveis/);
+ for(let i=0;i<9;i++){
+  await flush();
+  assert.ok(e.sockets.length>i);
+  assert.equal(e.sockets[i].setup.model,'models/gemini-3.8-live-extended-thinking');
+  assert.equal(e.sockets[i].clientContent.turns[0].parts[0].inlineData.data,'/9j/2Q==');
+  e.sockets[i].receive({error:{code:404,message:'Model not supported. '+e.sockets[i].key}});
+ }
+ await checked;
+ assert.deepEqual(e.sockets.map(socket=>socket.key),keys);
+ assert.ok(e.sockets.every(socket=>socket.readyState===3));
+ assert.equal(e.calls.length,0);
+ assert.doesNotMatch(JSON.stringify(e.logs),/fixture-key-/);
+});
+test('429 do Live persiste RetryInfo e impede nova admissão até o cooldown',async()=>{
+ const e=environment(true),running=e.run({keys:keys.slice(0,2)});
+ await flush();
+ e.calls[0].reject(Object.assign(failure(429),{retryAfterMs:45000}));
+ await flush();
+ e.calls[1].resolve('Texto');await running;await flush();
+ const state=Object.values(e.data.lensLiveAdaptiveData.pairs).find(p=>p.lastErrorType==='QUOTA');
+ assert.equal(state.cooldownUntil,46000);
+ const restarted=e.restart();
+ const run=()=>restarted.run({model:models[0],models:[models[0]],keys:[keys[0]],execute:()=>Promise.resolve('Disponível')});
+ await assert.rejects(run(),/Nenhuma chave Gemini está disponível/);
+ await e.advance(45000);
+ assert.equal(await run(),'Disponível');
+});
+test('timeout por chave Live fecha tentativas e admite a próxima chave',async()=>{
+ const e=environment(true),running=e.run({keys:keys.slice(0,3)});
+ await flush();
+ await e.advance(e.module.LIMITS.liveKeyTimeoutMs);
+ assert.deepEqual(e.calls.map(c=>c.pair.keyIndex),[1,2,3]);
+ assert.ok(e.calls.slice(0,2).every(c=>c.signal.aborted));
+ e.calls[2].resolve('Terceira chave');
+ assert.equal(await running,'Terceira chave');
 });

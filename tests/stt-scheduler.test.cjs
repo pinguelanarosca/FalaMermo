@@ -3,11 +3,11 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const api=require('../stt-scheduler.js'),{classifyLiveError}=require('../live-session-manager.js');
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 const KEYS=Array.from({length:9},(_,i)=>'unit-only-account-'+(i+1));
-const [FIRST,SECOND]=api.MODELS;
+const FIRST='gemini-3.5-transcribe-live';
 function fixture(extra={}){
  let clock=1000,n=0;const timers=new Map(),retired=[],calls=[],saved=[];
  const scheduler=api.create({now:()=>clock,setTimer(fn,ms){const id=++n;timers.set(id,{fn,ms,at:clock+ms});return id;},clearTimer:id=>timers.delete(id),classify:classifyLiveError,retire:s=>{retired.push(s);s.closed=true;},...extra});
- const start=(jobId,options={})=>scheduler.admit({jobId,keys:KEYS,models:[FIRST,SECOND],open:async pair=>{calls.push(pair);return{id:jobId,sent:[]};},...options});
+ const start=(jobId,options={})=>scheduler.admit({jobId,keys:KEYS,models:[FIRST],open:async pair=>{calls.push(pair);return{id:jobId,sent:[]};},...options});
  const advance=async ms=>{clock+=ms;for(const[id,t]of [...timers])if(t.at<=clock){timers.delete(id);t.fn();}await flush();};
  const until=async predicate=>{for(let i=0;i<1000&&!predicate();i++)await flush();assert.ok(predicate(),'condição assíncrona não atingida');};
  return{scheduler,start,timers,retired,calls,saved,advance,until,clock:()=>clock};
@@ -16,6 +16,19 @@ test('nove admissões concorrentes reservam nove contas sem corrida de modelos n
  const e=fixture(),leases=await Promise.all(KEYS.map((_,i)=>e.start('job-'+i)));
  assert.equal(new Set(leases.map(j=>j.account.id)).size,9);assert.equal(new Set(leases.map(j=>j.session)).size,9);assert.deepEqual(e.calls.map(x=>x.keyIndex).sort((a,b)=>a-b),[1,2,3,4,5,6,7,8,9]);assert.ok(e.calls.every(x=>x.modelId===FIRST));assert.equal(e.scheduler.snapshot().activeJobs,9);
  for(const j of leases){const received=[];for(let i=0;i<2;i++){e.scheduler.sendAudio(j,new Uint8Array(3200),bytes=>received.push([j.session.id,bytes.length]));e.scheduler.endAudio(j,()=>{});}assert.deepEqual(received,[[j.jobId,3200],[j.jobId,3200]]);e.scheduler.release(j);}assert.equal(e.scheduler.snapshot().activeJobs,0);
+});
+test('limite e timeout do buffer local não penalizam a conta remota',async()=>{
+ for(const code of ['BACKPRESSURE','WS_DRAIN_TIMEOUT']){
+  const e=fixture(),lease=await e.start('local-pressure',{keys:KEYS.slice(0,1)});
+  e.scheduler.fail(lease,Object.assign(Error('pressão local'),{code}));
+  const [model]=e.scheduler.snapshot().accounts[0].models;
+  assert.equal(model.statusReason,code);
+  assert.equal(model.cooldownUntil,0);
+  assert.equal(model.quota429,0);
+  const next=await e.start('next',{keys:KEYS.slice(0,1)});
+  assert.equal(next.keyIndex,1);
+  e.scheduler.release(next);
+ }
 });
 test('conta ocupada espera sem saltar modelo; liberação acorda apenas admissão elegível',async()=>{
  const e=fixture(),a=await e.start('a',{keys:KEYS.slice(0,1)}),b=e.start('b',{keys:KEYS.slice(0,1)});await e.until(()=>e.scheduler.snapshot().waiting===1);await flush();assert.equal(e.calls.length,1);e.scheduler.release(a);const second=await b;assert.equal(second.modelId,FIRST);assert.equal(e.calls.length,2);e.scheduler.release(second);
@@ -26,34 +39,26 @@ test('limite global não é burlado por trocar conta/modelo; espera expira em 2s
 test('fila de admissão tem limite e cancelamento do aguardando não cancela ativo',async()=>{
  const e=fixture(),a=await e.start('a',{keys:KEYS.slice(0,1)}),c=new AbortController(),b=e.start('b',{keys:KEYS.slice(0,1),signal:c.signal,config:{maxWaiting:1}});await e.until(()=>[...e.timers.values()].some(t=>t.ms===2000));await assert.rejects(e.start('c',{config:{maxWaiting:1}}),{code:'BACKPRESSURE'});c.abort();await assert.rejects(b,/cancelado/);assert.equal(e.scheduler.snapshot().activeJobs,1);e.scheduler.release(a);
 });
-test('preferência e Zero-Retry: todas nove contas de um modelo antes do próximo',async()=>{
- const e=fixture(),calls=[];await assert.rejects(e.start('x',{models:[SECOND,FIRST],open:async p=>{calls.push([p.modelId,p.keyIndex]);throw Object.assign(Error('429 quota'),{httpStatus:429});}}));assert.deepEqual(calls, [SECOND,FIRST].flatMap(m=>KEYS.map((_,i)=>[m,i+1])));assert.equal(new Set(calls.map(x=>x.join('|'))).size,18);assert.equal(e.scheduler.snapshot().activeJobs,0);
+test('esgota nove contas do mesmo modelo quando há cota',async()=>{
+ const e=fixture(),calls=[];
+ await assert.rejects(e.start('x',{open:async p=>{calls.push([p.modelId,p.keyIndex]);throw Object.assign(Error('429 quota'),{httpStatus:429});}}));
+ assert.deepEqual(calls,KEYS.map((_,i)=>[FIRST,i+1]));assert.equal(e.scheduler.snapshot().activeJobs,0);
 });
-test('réplicas distribuídas mantêm contas distintas sem bloquear fallback após setup falhar',async()=>{
- const e=fixture(),blockAccounts=new Set(),calls=[];
- const open=async pair=>{
-  calls.push([pair.modelId,pair.keyIndex]);
-  if(pair.modelId===FIRST)throw Object.assign(Error('Model not found'),{httpStatus:404});
-  return {};
- };
- let first,second;
- try{
-  first=await e.start('block:1',{blockAccounts,open});
-  second=await e.start('block:2',{blockAccounts,open});
-  assert.equal(first.modelId,SECOND);assert.equal(second.modelId,SECOND);
-  assert.notEqual(first.keyIndex,second.keyIndex);
-  assert.deepEqual(calls.slice(0,9),KEYS.map((_,i)=>[FIRST,i+1]));
-  assert.equal(new Set(calls.map(c=>c.join('|'))).size,calls.length);
-  assert.equal(blockAccounts.size,2);
- }finally{e.scheduler.release(first);e.scheduler.release(second);}
- assert.equal(e.scheduler.snapshot().activeJobs,0);
+test('réplicas mantêm chaves distintas e 404 por par testa as demais chaves',async()=>{
+ const e=fixture(),blockAccounts=new Set();
+ const first=await e.start('block:1',{blockAccounts}),second=await e.start('block:2',{blockAccounts});
+ assert.equal(first.modelId,second.modelId);assert.notEqual(first.keyIndex,second.keyIndex);assert.equal(blockAccounts.size,2);
+ e.scheduler.release(first);e.scheduler.release(second);
+ let attempts=0;
+ await assert.rejects(e.start('global-model',{open:async()=>{attempts++;throw Object.assign(Error('Model not found'),{httpStatus:404});}}),/not found/);
+ assert.equal(attempts,KEYS.length);assert.equal(e.scheduler.snapshot().activeJobs,0);
 });
 test('429 observado persiste cooldown por conta/modelo; não repete par no job nem espera retry',async()=>{
  const e=fixture(),calls=[],a=await e.start('a',{keys:KEYS.slice(0,2),open:async p=>{calls.push(p.keyIndex);if(p.keyIndex===1)throw Object.assign(Error('quota'),{httpStatus:429,retryAfterMs:90000});return{};}});assert.deepEqual(calls,[1,2]);e.scheduler.release(a);
  const state=e.scheduler.exportState(),again=fixture({load:()=>state}),b=await again.start('b',{keys:KEYS.slice(0,2)});assert.equal(b.keyIndex,2);assert.equal(again.scheduler.snapshot().accounts.find(x=>x.account==='key#1').models[0].quota429,1);again.scheduler.release(b);await again.advance(90001);const c=await again.start('c',{keys:KEYS.slice(0,2)});assert.equal(c.keyIndex,1);again.scheduler.release(c);
 });
-test('AUTH 401 desabilita conta entre modelos, 403 é restrito ao modelo',async()=>{
- for(const status of [401,403]){const e=fixture(),seen=[];await assert.rejects(e.start('a',{keys:KEYS.slice(0,1),open:async p=>{seen.push(p.modelId);throw Object.assign(Error('denied'),{httpStatus:status});}}));assert.deepEqual(seen,status===401?[FIRST]:[FIRST,SECOND]);}
+test('AUTH 401 e 403 não disparam outro modelo',async()=>{
+ for(const status of [401,403]){const e=fixture(),seen=[];await assert.rejects(e.start('a',{keys:KEYS.slice(0,1),open:async p=>{seen.push(p.modelId);throw Object.assign(Error('denied'),{httpStatus:status});}}));assert.deepEqual(seen,[FIRST]);}
 });
 test('REQUEST e cancelamento não gastam outras contas/modelos',async()=>{
  const e=fixture();let calls=0;await assert.rejects(e.start('a',{open:async()=>{calls++;throw Object.assign(Error('invalid setup'),{httpStatus:400});}}));assert.equal(calls,1);assert.equal(e.scheduler.snapshot().activeJobs,0);
@@ -108,4 +113,19 @@ test('orçamento local esgotado não é registrado como 429 nem falha de rede',a
 });
 test('storage sem resposta tem deadline e não bloqueia admissão/cleanup indefinidamente',async()=>{
  const e=fixture({load:()=>new Promise(()=>{})}),p=e.start('storage-hung');await e.until(()=>[...e.timers.values()].some(t=>t.ms===2000));await e.advance(2000);const a=await p;assert.equal(e.scheduler.snapshot().storageHealthy,false);e.scheduler.release(a);
+});
+
+test('sobrecarga troca modelo imediatamente e cota esgota as chaves elegíveis primeiro',async()=>{
+ const models=require('../live-config.js').modelChain('stt'),keys=KEYS.slice(0,2);
+ for(const status of [429,503]){
+  const e=fixture(),calls=[];
+  const lease=await e.start('fallback-'+status,{models,keys,open:async pair=>{
+   calls.push([pair.modelId,pair.keyIndex]);
+   if(pair.modelId===models[0])throw Object.assign(Error('Falha de teste'),{httpStatus:status});
+   return {};
+  }});
+  assert.deepEqual(calls.map(([model])=>model),status===503?models:[models[0],models[0],models[1]]);
+  assert.equal(lease.modelId,models[1]);
+  e.scheduler.release(lease);
+ }
 });

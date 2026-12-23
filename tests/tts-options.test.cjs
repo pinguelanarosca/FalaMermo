@@ -20,7 +20,7 @@ function createOptions({ text = 'Texto para narração.', status = 200, emptyAud
     elements.ttsTestText.value = text;
     const adaptive=require('../tts-adaptive.js'),adaptiveStore=adaptive.createStore();
     const context = vm.createContext({
-        atob, structuredClone, AbortController, crypto:require('node:crypto').webcrypto, LiveConfig:require('../live-config.js'), TtsConfig: require("../tts-config.js"), TtsAdaptive:adaptive,
+        atob, structuredClone, AbortController, renderTestState() {}, crypto:require('node:crypto').webcrypto, LiveConfig:require('../live-config.js'), TtsConfig: require("../tts-config.js"), TtsAdaptive:adaptive,
         setTimeout(callback, delay) { timers.set(++nextTimer, { callback, delay }); return nextTimer; },
         clearTimeout(id) { timers.delete(id); },
         chrome: {
@@ -84,7 +84,7 @@ function createOptions({ text = 'Texto para narração.', status = 200, emptyAud
 test('prévia TTS encaminha texto completo ao background Live sem fetch unary',async()=>{
  const text='Texto inteiro com ação 😀.\n'.repeat(500).trim(),env=createOptions({text});await env.synthesize('gemini-3.1-flash-live-preview');
  const message=env.messages.find(m=>m.type==='TTS_REQUEST');assert.equal(env.calls.length,0);assert.equal(message.payload.text,text);assert.equal(message.payload.previewAgent.modelPreferences.ttsModelId,'gemini-3.1-flash-live-preview');
- const preview=JSON.parse(env.elements.ttsPayload.textContent);assert.equal(preview.setup.setup.model,'models/gemini-3.1-flash-live-preview');assert.equal(JSON.parse(preview.turn.clientContent.turns[0].parts[0].text).textToNarrate,text);assert.equal(preview.setup.setup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName,'Kore');assert.ok(!JSON.stringify(message).includes('test-key'));
+ const preview=JSON.parse(env.elements.ttsPayload.textContent);assert.equal(preview.setup.setup.model,'models/gemini-3.8-live');assert.equal(JSON.parse(preview.turn.clientContent.turns[0].parts[0].text).textToNarrate,text);assert.equal(preview.setup.setup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName,'Kore');assert.ok(!JSON.stringify(message).includes('test-key'));
 });
 test('configuração convencional antiga é preservada mas execução efetiva usa Live',async()=>{
  const env=createOptions();await env.synthesize('gemini-3.8-flash-tts');const agent=env.messages.find(m=>m.type==='TTS_REQUEST').payload.previewAgent;

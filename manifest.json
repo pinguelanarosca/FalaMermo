@@ -39,12 +39,18 @@
       ],
       "js": [
         "diagnostics-runtime.js",
+        "diagnostics-trace-schema.js",
+        "diagnostics-trace-producer.js",
+        "diagnostics-trace-hooks.js",
         "tts-config.js",
         "live-stt-diagnostics.js",
+        "falamermo-animations.js",
+        "falamermo-animation-adapter.js",
         "global-hud.js",
         "dictation-runtime.js",
         "stt-realtime.js",
         "stt-vad-client.js",
+        "page-snapshot.js",
         "content.js"
       ],
       "css": [
@@ -63,7 +69,10 @@
         "default": "Alt+Shift+S",
         "mac": "Alt+Shift+S"
       },
-      "description": "Ler texto selecionado com o agente ativo"
+      "description": "Narrar seleção"
+    },
+    "interpret_selection": {
+      "description": "Interpretar seleção"
     },
     "translate_selection": {
       "suggested_key": {

@@ -63,10 +63,16 @@
             return result;
         }
         if(operation==='preserve'){
-            const recovery=globalThis.SttRealtime.recovery,jobId='vad-'+id+'-'+Date.now();
-            await recovery.start(jobId,{realtime:true});
-            try{let sequence=0;for(const packet of packets||[]){const pcm=Uint8Array.from(atob(packet.pcm),c=>c.charCodeAt(0));await recovery.append(jobId,{pcm,chunk:{packetSequence:++sequence,sequence:1,startMs:packet.captureStartMs,endMs:packet.captureEndMs,overlapMs:0}});}await recovery.update(jobId,{state:'incomplete'});return{ok:true};}
-            catch(error){await recovery.update(jobId,{state:'interrupted'});throw error;}
+            if(!id||!Array.isArray(packets)||!packets.length||packets.length>100||
+               packets.some(packet=>typeof packet.pcm!=='string'||packet.pcm.length>12800)){
+                return {ok:false,code:'RECOVERY_LIMIT'};
+            }
+            const decoded=packets.map((packet,index)=>({
+                pcm:Uint8Array.from(atob(packet.pcm),c=>c.charCodeAt(0)),
+                chunk:{packetSequence:packet.captureSequence??index+1,sequence:1,startMs:packet.captureStartMs,endMs:packet.captureEndMs,overlapMs:0}
+            }));
+            const result=await globalThis.SttRealtime.recovery.preservePending('vad-'+id,decoded);
+            return {ok:true,...result};
         }
         if (operation === 'close') {
             if (!jobs.has(id)) return { ok: true };
@@ -82,13 +88,21 @@
         if (!jobs.has(id)) return {ok:false,code:'VAD_CAPTURE_MISSING'};
         if (operation !== 'analyze') return {ok:false,code:'VAD_OPERATION'};
         if (jobs.get(id).seq + 1 !== seq) return {ok:false,code:'VAD_SEQUENCE'};
-        if (typeof pcm !== 'string' || !pcm.length || pcm.length > 12800)
+        if (typeof pcm !== 'string' || (!pcm.length&&final!==true) || pcm.length > 12800)
             return {ok:false,code:'VAD_PCM'};
         const bytes = Uint8Array.from(atob(pcm), value => value.charCodeAt(0));
-        if (!bytes.length || bytes.byteLength % 2) return {ok:false,code:'VAD_PCM'};
+        if (bytes.byteLength % 2) return {ok:false,code:'VAD_PCM'};
         jobs.get(id).seq=seq;
         idle();
-        const result=await request({ operation, id, seq, bytes: bytes.buffer, final }, [bytes.buffer]);
+        const trace=globalThis.DiagnosticsTraceHooks, traceScores=trace?.active(id)===true;
+        const {traceScores: telemetry, ...result}=await request({ operation, id, seq, bytes: bytes.buffer, final, traceScores }, [bytes.buffer]);
+        if(telemetry&&trace?.active(id)){
+            for(const engine of ['silero','ten'])for(const frame of telemetry[engine]||[]){
+                trace.emit(id,'vad.score',{kind:engine,sequence:seq,[engine]:frame.probability,start:frame.start,end:frame.end,
+                    elapsedMs:result.timing?.workerMs});
+            }
+            if(telemetry.truncated)trace.emit(id,'vad.score',{kind:'truncated',sequence:seq},{availability:'unavailable'});
+        }
         return {...result,timing:{...result.timing,
             route:backgroundAt===undefined?'direct-offscreen':'background',
             toBackgroundMs:Number.isFinite(backgroundAt-clientSentAt)?backgroundAt-clientSentAt:undefined,
